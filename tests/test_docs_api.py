@@ -10,7 +10,8 @@ import re
 import pytest
 
 from moraine3d import ops
-from moraine3d.app.cli import main, reference_text
+from moraine3d.app.cli import main
+from moraine3d.app.reference import reference_text
 from moraine3d.core import asserts as vocab
 from moraine3d.recipe import api, prelude
 

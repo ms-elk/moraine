@@ -5,7 +5,8 @@ the IR it shows is the IR that recipe builds to."""
 import json
 import re
 
-from moraine3d.app.cli import main, reference_text
+from moraine3d.app.cli import main
+from moraine3d.app.reference import reference_text
 from support.recipes import write_files
 
 BLOCK = re.compile(r"```python\n# (\S+\.star)\n(.*?)```", re.S)

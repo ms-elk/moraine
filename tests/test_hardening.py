@@ -353,7 +353,7 @@ def test_operators_doc_headings_match_registry():
     every registered op has a heading ``<name> (op_impl_version N)`` in
     one of its files and N is the module's OP_IMPL_VERSION — no silent
     drift in either direction."""
-    from moraine3d.app.cli import REFERENCE_FILES, reference_text
+    from moraine3d.app.reference import REFERENCE_FILES, reference_text
 
     text = "\n".join(reference_text(name) for name in REFERENCE_FILES)
     found = {

@@ -19,8 +19,9 @@ from pathlib import Path
 import pytest
 
 from conftest import IR_FIXTURES
-from moraine3d.app.cli import (
-    EXAMPLE_CITATION, REFERENCE_FILES, example_assets, example_text, main, reference_text,
+from moraine3d.app.cli import main
+from moraine3d.app.reference import (
+    EXAMPLE_CITATION, REFERENCE_FILES, example_assets, example_text, reference_text,
 )
 from moraine3d.core import asset as asset_mod
 from support import flatten

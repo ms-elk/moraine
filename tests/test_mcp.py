@@ -11,6 +11,7 @@ import pytest
 
 from conftest import IR_FIXTURES
 from moraine3d.app import cli as cli_mod
+from moraine3d.app import client as client_mod
 from moraine3d.app import mcp as mcp_mod
 from moraine3d.app import session as session_mod
 from support import flatten
@@ -164,7 +165,7 @@ def test_screenshot_tool_returns_the_image(tmp_path, monkeypatch):
         return json.dumps({"meta": {"view": "front", "project": "p"},
                            "png": base64.b64encode(png).decode("ascii")}).encode()
 
-    monkeypatch.setattr(cli_mod, "_screenshot_request", fake_request)
+    monkeypatch.setattr(client_mod, "screenshot_request", fake_request)
     monkeypatch.chdir(tmp_path)
     res = SERVER.handle(_req(1, "tools/call", name="screenshot", arguments={
         "view": "front", "target": [0, 0.5, 0], "size": "64x64", "out": "s.png"}))["result"]

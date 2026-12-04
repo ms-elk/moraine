@@ -25,7 +25,7 @@ from pathlib import Path
 
 import pytest
 
-from moraine3d.app import cli as cli_mod
+from moraine3d.app import client as client_mod
 from moraine3d.app import session as session_mod
 from moraine3d.cache import store as cache_mod
 
@@ -74,7 +74,7 @@ def _cache_isolation(monkeypatch, tmp_path):
     session_mod.reset()
     # No server on the port, at once (DESIGN 6 pre-check): the suite
     # owns no socket, and a probe must never wait on a real one.
-    monkeypatch.setattr(cli_mod, "_reachable", lambda port: False)
+    monkeypatch.setattr(client_mod, "reachable", lambda port: False)
     yield
     cache_mod.take_wrote()
     session_mod.reset()

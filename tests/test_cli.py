@@ -1,12 +1,12 @@
 """CLI-level summaries: the asset rollup emitted by `moraine stats`."""
 
-from moraine3d.app.cli import _reachable as _real_reachable
+from moraine3d.app.client import reachable as _real_reachable
 from moraine3d.engine.stats import asset_rollup
 
 
 def _server_answers(monkeypatch):
     """Pair with a urlopen mock: let the connect pre-check through."""
-    monkeypatch.setattr("moraine3d.app.cli._reachable", lambda port: True)
+    monkeypatch.setattr("moraine3d.app.client.reachable", lambda port: True)
 
 
 def test_asset_rollup_aggregates_meshes_and_instances():
@@ -235,7 +235,7 @@ def test_screenshot_waits_for_a_tab_before_opening_one(tmp_path, monkeypatch, ca
     import base64
     import json
 
-    from moraine3d.app import cli as cli_mod
+    from moraine3d.app import client as client_mod
     from moraine3d.app.cli import main
     from moraine3d.errors import MoraineError
 
@@ -250,10 +250,10 @@ def test_screenshot_waits_for_a_tab_before_opening_one(tmp_path, monkeypatch, ca
             raise MoraineError("no_viewer", "no viewer connected")
         return envelope
 
-    monkeypatch.setattr(cli_mod, "_server_request", joins)
-    monkeypatch.setattr(cli_mod, "open_browser", lambda url: (_ for _ in ()).throw(
+    monkeypatch.setattr(client_mod, "server_request", joins)
+    monkeypatch.setattr(client_mod, "open_browser", lambda url: (_ for _ in ()).throw(
         AssertionError("must not open a tab while one is on its way")))
-    monkeypatch.setattr(cli_mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(client_mod.time, "sleep", lambda s: None)
     assert main(["screenshot", "-o", str(tmp_path / "shot.png")]) == 0
     assert len(attempts) == 3
 
@@ -266,7 +266,7 @@ def test_screenshot_opens_the_viewer_on_no_viewer_and_retries(tmp_path, monkeypa
     import base64
     import json
 
-    from moraine3d.app import cli as cli_mod
+    from moraine3d.app import client as client_mod
     from moraine3d.app.cli import main
     from moraine3d.errors import MoraineError
 
@@ -282,10 +282,10 @@ def test_screenshot_opens_the_viewer_on_no_viewer_and_retries(tmp_path, monkeypa
         return envelope
 
     opened: list[str] = []
-    monkeypatch.setattr(cli_mod, "_server_request", flaky)
-    monkeypatch.setattr(cli_mod, "open_browser", lambda url: opened.append(url) or True)
-    monkeypatch.setattr(cli_mod, "_VIEWER_JOIN_WAIT_S", 0.0)
-    monkeypatch.setattr(cli_mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(client_mod, "server_request", flaky)
+    monkeypatch.setattr(client_mod, "open_browser", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(client_mod, "_VIEWER_JOIN_WAIT_S", 0.0)
+    monkeypatch.setattr(client_mod.time, "sleep", lambda s: None)
     out = tmp_path / "shot.png"
     assert main(["screenshot", "-o", str(out)]) == 0
     assert opened == ["http://127.0.0.1:8642/"] and len(attempts) == 3
@@ -293,15 +293,15 @@ def test_screenshot_opens_the_viewer_on_no_viewer_and_retries(tmp_path, monkeypa
     capsys.readouterr()
 
     attempts.clear()
-    monkeypatch.setattr(cli_mod, "open_browser", lambda url: False)
+    monkeypatch.setattr(client_mod, "open_browser", lambda url: False)
     assert main(["screenshot", "-o", str(out)]) == 1
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "no_viewer"
     assert len(attempts) == 1  # no browser: no retry loop
 
     attempts.clear()
-    monkeypatch.setattr(cli_mod, "open_browser", lambda url: True)
-    monkeypatch.setattr(cli_mod, "_VIEWER_OPEN_WAIT_S", 0.0)
-    monkeypatch.setattr(cli_mod, "_server_request",
+    monkeypatch.setattr(client_mod, "open_browser", lambda url: True)
+    monkeypatch.setattr(client_mod, "_VIEWER_OPEN_WAIT_S", 0.0)
+    monkeypatch.setattr(client_mod, "server_request",
                         lambda *a, **k: (_ for _ in ()).throw(
                             MoraineError("no_viewer", "still none")))
     assert main(["screenshot", "-o", str(out)]) == 1
@@ -442,7 +442,8 @@ def test_docs_answers_every_command_by_name(capsys):
     with its section where the reference holds one and with the
     command's own help where it does not, and the help of a command
     with a section names the section."""
-    from moraine3d.app.cli import DOCUMENTED_COMMANDS, _command_parsers, main
+    from moraine3d.app.cli import _command_parsers, main
+    from moraine3d.app.reference import DOCUMENTED_COMMANDS
 
     commands = _command_parsers()
     assert "query" in DOCUMENTED_COMMANDS and "validate" not in DOCUMENTED_COMMANDS
@@ -468,7 +469,8 @@ def test_a_command_section_states_every_flag_its_parser_takes(capsys):
     import argparse
     import re
 
-    from moraine3d.app.cli import DOCUMENTED_COMMANDS, _command_parsers, main
+    from moraine3d.app.cli import _command_parsers, main
+    from moraine3d.app.reference import DOCUMENTED_COMMANDS
 
     def flags(parser):
         for action in parser._actions:

@@ -16,17 +16,11 @@ from __future__ import annotations
 import argparse
 import base64
 import contextlib
-import http.client
-import socket
 import json
 import math
-import re
 import sys
-import threading
 import time
 import traceback
-import urllib.error
-import urllib.request
 from pathlib import Path
 
 from .. import dist_version
@@ -35,8 +29,10 @@ from ..core import asset as asset_mod
 from ..core import sources as sources_mod
 from ..core import workspace as workspace_mod
 from ..errors import MoraineError
+from . import client
+from . import reference
 from . import session
-from .channel import DEFAULT_PORT, ROOT_HEADER, VIEWS
+from .channel import DEFAULT_PORT, VIEWS
 
 # What the command wrote to stdout: the session log's ``out_bytes`` (the
 # agent-read volume — a token-cost proxy) and the error code, taken from
@@ -72,12 +68,6 @@ def _open(target: Path, **kw):
     from ..recipe import target as target_mod
 
     return target_mod.open_target(target, **kw)
-
-
-def open_browser(url: str) -> bool:
-    from .server import open_browser as launch
-
-    return launch(url)
 
 
 def _evaluation(opened, **kw):
@@ -214,7 +204,7 @@ def _sweep(ws: workspace_mod.Workspace, per_project) -> tuple[dict, list[str]]:
     return projects, failed
 
 
-def _sweep_rollup(ws: workspace_mod.Workspace, roll: dict, probe: _ServeProbe) -> dict:
+def _sweep_rollup(ws: workspace_mod.Workspace, roll: dict, probe: client.ServeProbe) -> dict:
     """The keys every sweep's ``workspace`` section carries beyond its
     own aggregate (DESIGN 6): ``not_swept`` — the assets below the
     project level the sweep did not reach, always present so an empty
@@ -224,7 +214,7 @@ def _sweep_rollup(ws: workspace_mod.Workspace, roll: dict, probe: _ServeProbe) -
     return _with_serve(roll, probe)
 
 
-def _with_serve(report: dict, probe: _ServeProbe) -> dict:
+def _with_serve(report: dict, probe: client.ServeProbe) -> dict:
     status = probe.result()
     if status is not None:
         report["serve"] = status
@@ -346,9 +336,9 @@ def _stats_report(asset_path: Path) -> dict:
 
 
 def _cmd_stats(args) -> int:
-    _check_port(args.port)  # before any evaluation: a bad flag costs nothing
+    client.check_port(args.port)  # before any evaluation: a bad flag costs nothing
     target = _resolve_target(args.project)
-    probe = _ServeProbe(args.port, _target_root(target))
+    probe = client.ServeProbe(args.port, _target_root(target))
     if isinstance(target, workspace_mod.Workspace):
         projects, failed = _sweep(target, lambda p: (_stats_report(p), True))
         roll = _sweep_rollup(target, _workspace_rollup(projects, failed), probe)
@@ -497,7 +487,7 @@ def _validate_summary(report: dict) -> dict:
 
 
 def _cmd_validate(args) -> int:
-    _check_port(args.port)  # before any evaluation: a bad flag costs nothing
+    client.check_port(args.port)  # before any evaluation: a bad flag costs nothing
     target = _resolve_target(args.project)
     given = _given_params(args.param)
     if given and isinstance(target, workspace_mod.Workspace):
@@ -506,7 +496,7 @@ def _cmd_validate(args) -> int:
             "--param offers values to one project's knobs; name the "
             "project, not the workspace root",
         )
-    probe = _ServeProbe(args.port, _target_root(target))
+    probe = client.ServeProbe(args.port, _target_root(target))
     if isinstance(target, workspace_mod.Workspace):
         projects, failed = _sweep(
             target,
@@ -824,208 +814,8 @@ def _cmd_export(args) -> int:
     return 0 if not failed else 1
 
 
-def _check_port(port: int) -> None:
-    if not 1 <= port <= 65535:
-        raise MoraineError(
-            "bad_port", f"--port must be in 1..65535, got {port}"
-        )
-
-
-def _server_request(
-    port: int, path: str, *, method: str,
-    body: dict | None = None, timeout_code: str, timeout: float = 60.0,
-    root: Path | None = None,
-) -> bytes:
-    """One request against the running server, the shared error mapping
-    of the CLI's server channels (pins, screenshot, status): server
-    errors unwrap into their own codes, a timeout reports
-    ``timeout_code``, a listener that does not speak HTTP reports
-    ``stale_server``, and no server maps to ``no_server``. The caller
-    decodes the 200 body — each channel's ``stale_server`` answer names
-    its own contract. ``root`` names the root the caller speaks for, so
-    a server of another root refuses the request (``wrong_workspace``)
-    instead of answering it from its own projects."""
-    _check_port(port)
-    no_server = (
-        f"no moraine server on port {port}; run 'moraine serve', or pass "
-        "--port if serve listens on another port"
-    )
-    if not _reachable(port):
-        raise MoraineError("no_server", no_server)
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}",
-        data=json.dumps(body).encode() if body is not None else None,
-        headers={
-            **({"Content-Type": "application/json"} if body is not None else {}),
-            # Percent-encoded: a header carries latin-1 only.
-            **({ROOT_HEADER: urllib.parse.quote(str(root))} if root is not None else {}),
-        },
-        method=method,
-    )
-    timeout_msg = (
-        f"no response within {timeout:g} s; the server may still be evaluating a "
-        f"heavy asset - check the 'moraine serve' terminal on port "
-        f"{port} and retry"
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.read()
-    except urllib.error.HTTPError as e:
-        payload = e.read().decode("utf-8", "replace")
-        try:
-            err = json.loads(payload)["error"]
-            raise MoraineError(err["code"], err["message"], **err.get("detail", {}))
-        except (json.JSONDecodeError, KeyError, TypeError):
-            raise MoraineError("http_error", f"server returned {e.code}")
-    except TimeoutError:
-        # The header wait times out as a bare TimeoutError (urllib wraps
-        # only the request phase in URLError), and the server can hold a
-        # response through a whole evaluation — plus, on the screenshot
-        # channel, the viewer wait.
-        raise MoraineError(timeout_code, timeout_msg)
-    except urllib.error.URLError as e:
-        if isinstance(getattr(e, "reason", None), TimeoutError):
-            raise MoraineError(timeout_code, timeout_msg)
-        raise MoraineError("no_server", no_server)
-    except http.client.HTTPException as e:
-        # The response phase is not wrapped by urllib: a listener that
-        # is not an HTTP server (BadStatusLine), or one whose body ends
-        # early (IncompleteRead), surfaces raw.
-        raise MoraineError(
-            "stale_server",
-            f"the listener on port {port} did not answer as a moraine server "
-            f"({type(e).__name__}); check the port, or restart 'moraine serve'",
-        )
-
-
-# Loopback connect budget for the pre-check every server channel runs
-# before its request: a listening server completes the handshake in the
-# kernel, at once, even mid-evaluation, so a connect that takes longer
-# means no server. Without the check, a port nobody listens on is not
-# refused on every host — the Windows firewall drops the SYN, and the
-# connect runs to the channel's full timeout: 2 s added to every
-# `validate`/`stats` with no serve running, 30 s to a screenshot, and
-# "no_server" misreported as a timeout.
-_CONNECT_TIMEOUT_S = 0.5
-
-
-def _reachable(port: int) -> bool:
-    """Whether something accepts TCP connections on the loopback port
-    within ``_CONNECT_TIMEOUT_S``; the channel's request then decides
-    whether it is a moraine server."""
-    try:
-        socket.create_connection(("127.0.0.1", port), timeout=_CONNECT_TIMEOUT_S).close()
-        return True
-    except OSError:
-        return False
-
-
-# A status probe is a loopback GET the server answers from memory; with
-# the connect pre-check, no server returns at once. The budget bounds
-# the wait when the server is busy in an evaluation (it answers nothing
-# meanwhile), and the probe runs on a thread alongside the command's
-# own work, so the wait overlaps the evaluation instead of following it.
-_STATUS_TIMEOUT_S = 2.0
-
-
-def _status(port: int) -> dict | None:
-    """What a ``moraine serve`` on the port answers to the status
-    contract, its ``root`` resolved; None for no server, a foreign
-    listener, or a stale build."""
-    try:
-        raw = _server_request(
-            port, "/api/status", method="GET",
-            timeout_code="status_timeout", timeout=_STATUS_TIMEOUT_S,
-        )
-        status = json.loads(raw.decode("utf-8"))
-        if not isinstance(status, dict) or "watch" not in status:
-            return None
-        return {**status, "root": Path(status["root"]).resolve()}
-    except (MoraineError, OSError, ValueError, KeyError, TypeError):
-        return None
-
-
-def _serve_status(port: int, root: Path) -> dict | None:
-    """The running server's watch liveness for the target's root (DESIGN
-    6): ``{"port", "project", "watch"}`` when a ``moraine serve`` on the
-    port answers the status contract for the same root, and ``{"port",
-    "other_root"}`` when it answers for another, so a server that is
-    not this root's is never taken for it. No server, a foreign
-    listener, or a stale build read as "nothing known", never as an
-    error: the report is about the asset, and this key is the one fact
-    only the server holds (the human's display goes stale when the
-    file watch dies while every agent-side check keeps passing)."""
-    status = _status(port)
-    if status is None:
-        return None
-    if status["root"] != root.resolve():
-        return {"port": port, "other_root": str(status["root"])}
-    out = {"port": port, "project": status.get("project"), "watch": status["watch"]}
-    if status.get("listen_rearmed"):
-        # A listener that died and re-armed in this server's life
-        # (DESIGN 7.2): the one trace a healed half-death leaves.
-        out["listen_rearmed"] = status["listen_rearmed"]
-    return out
-
-
-class _ServeProbe:
-    """The status probe started before the command's own work and read
-    when the report is assembled: a daemon thread carries
-    ``_serve_status`` so its wait overlaps the evaluation; ``result``
-    joins with whatever is left of the probe's budget (measured from
-    the start) and reads "nothing known" when the probe has not
-    answered by then — never a stall after the report is ready."""
-
-    def __init__(self, port: int, root: Path):
-        self._result: dict | None = None
-        self._deadline = time.monotonic() + _STATUS_TIMEOUT_S
-        self._thread = threading.Thread(
-            target=self._run, args=(port, root), daemon=True, name="moraine-status",
-        )
-        self._thread.start()
-
-    def _run(self, port: int, root: Path) -> None:
-        self._result = _serve_status(port, root)
-
-    def result(self) -> dict | None:
-        self._thread.join(max(0.0, self._deadline - time.monotonic()))
-        return None if self._thread.is_alive() else self._result
-
-
-def _pins_request(
-    port: int, method: str, addressed: tuple[str | None, Path | None],
-    query: str = "", body: dict | None = None,
-) -> dict:
-    """One request against the running server's pin surface (DESIGN 6),
-    addressed to ``project`` (None: the displayed one), over the shared
-    server-channel error mapping; a 200 that is not the pins contract
-    reports `stale_server`."""
-    project, root = addressed
-    if project is not None:
-        if body is not None:
-            body = {**body, "project": project}
-        else:
-            sep = "&" if query else "?"
-            query = f"{query}{sep}project={urllib.parse.quote(project)}"
-    raw = _server_request(
-        port, f"/api/pins{query}", method=method, body=body,
-        timeout_code="pins_timeout", root=root,
-    )
-    try:
-        out = json.loads(raw.decode("utf-8"))
-        if not isinstance(out, dict):
-            raise ValueError("not an object")
-    except ValueError:
-        raise MoraineError(
-            "stale_server",
-            f"the server on port {port} did not answer the pins contract; "
-            f"it likely predates this CLI - restart 'moraine serve'",
-        )
-    return out
-
-
 def _cmd_pins_list(args) -> int:
-    report = _pins_request(args.port, "GET", _addressed_project(args.project))
+    report = client.pins_request(args.port, "GET", _addressed_project(args.project))
     _print(report)
     # Root-less like `screenshot`; a pin leaves no event of its own
     # (DESIGN 6), so the summary is the only trace of the command.
@@ -1050,7 +840,7 @@ def _cmd_pins_add(args) -> int:
         body["face"] = args.face
     if args.instance is not None:
         body["instance"] = args.instance
-    report = _pins_request(
+    report = client.pins_request(
         args.port, "POST", _addressed_project(args.project), body=body,
     )
     _print(report)
@@ -1060,7 +850,7 @@ def _cmd_pins_add(args) -> int:
 
 def _cmd_pins_clear(args) -> int:
     query = f"?id={args.id}" if args.id is not None else ""
-    report = _pins_request(
+    report = client.pins_request(
         args.port, "DELETE", _addressed_project(args.project), query=query,
     )
     _print(report)
@@ -1073,7 +863,7 @@ def _cmd_pins_clear(args) -> int:
 def _cmd_serve(args) -> int:
     from .server import run
 
-    _check_port(args.port)
+    client.check_port(args.port)
     try:
         target = _resolve_target(args.project)
         workspace = None
@@ -1110,7 +900,7 @@ def _port_owner_error(port: int, root: Path, taken: MoraineError) -> MoraineErro
     this root's is the one to use, another root's is not, and a
     listener that does not answer the status contract leaves the
     bind's own message."""
-    status = _status(port)
+    status = client.status(port)
     if status is None:
         return taken
     if status["root"] == root:
@@ -1130,55 +920,8 @@ def _port_owner_error(port: int, root: Path, taken: MoraineError) -> MoraineErro
     )
 
 
-# On `no_viewer`: how long to wait for a tab that may already be on its
-# way before opening one (a sibling session's recovery, or the human),
-# how long to keep retrying once this command opened one, and the poll
-# interval for both.
-_VIEWER_JOIN_WAIT_S = 2.0
-_VIEWER_OPEN_WAIT_S = 20.0
-_VIEWER_OPEN_POLL_S = 1.0
-
-
-def _screenshot_request(port: int, body: dict, root: Path | None = None) -> bytes:
-    """The shot request, with the one recovery the error text asks for
-    done by the CLI itself (DESIGN 6): on `no_viewer`, open the viewer
-    in the human's browser and retry while the tab connects — the tab
-    was the agent's render surface and its absence blocks the visual
-    tier, so the agent takes the step it would otherwise have to ask
-    the human for. It waits for a tab to appear before opening one:
-    sessions share the viewer, so two shots racing on an empty server
-    must not each add a tab. No browser (headless host, launcher
-    failure): the original error stands, actionable as before."""
-    def request() -> bytes:
-        return _server_request(
-            port, "/api/screenshot", method="POST", body=body,
-            timeout_code="screenshot_timeout", root=root,
-        )
-
-    def until(deadline: float) -> bytes:
-        """Retry while the answer stays `no_viewer`; the last one is
-        raised once the budget is spent."""
-        while True:
-            try:
-                return request()
-            except MoraineError as e:
-                if e.code != "no_viewer" or time.monotonic() >= deadline:
-                    raise
-            time.sleep(_VIEWER_OPEN_POLL_S)
-
-    try:
-        return until(time.monotonic() + _VIEWER_JOIN_WAIT_S)
-    except MoraineError as e:
-        if e.code != "no_viewer":
-            raise
-        first = e
-    if not open_browser(f"http://127.0.0.1:{port}/"):
-        raise first
-    return until(time.monotonic() + _VIEWER_OPEN_WAIT_S)
-
-
 def _cmd_screenshot(args) -> int:
-    _check_port(args.port)
+    client.check_port(args.port)
     try:
         w, h = (int(v) for v in args.size.lower().split("x"))
     except ValueError:
@@ -1221,7 +964,7 @@ def _cmd_screenshot(args) -> int:
         if len(target) != 3 or not all(math.isfinite(v) for v in target):
             raise MoraineError("bad_camera", "target must look like 0,0.5,0")
         body["target"] = target
-    raw = _screenshot_request(args.port, body, root)
+    raw = client.screenshot_request(args.port, body, root)
     try:
         envelope = json.loads(raw.decode("utf-8"))
         meta = envelope["meta"]
@@ -1351,271 +1094,21 @@ def _cmd_init(args) -> int:
     return 0
 
 
-# The shipped reference, one file per topic, in reading order (DESIGN
-# 6): `moraine docs` lists them, a section name resolves across them.
-REFERENCE_FILES = (
-    "recipe.md", "asset.md", "ops.md", "textures.md", "checks.md",
-    "assertions.md", "cli.md", "journal.md", "examples.md",
-)
-# The commands the reference holds a section for (cli.md).
-DOCUMENTED_COMMANDS = (
-    "build", "query", "screenshot", "export", "pins", "mcp", "cache", "sessions",
-)
-# The one section no file holds: the `mo` namespace, generated from
-# the registries (recipe/api.py) so it cannot lag the build.
-API_DOC = "api"
-API_TITLE = "api (the `mo` namespace, generated from the registries)"
-
-
-def reference_text(name: str) -> str:
-    from importlib import resources
-
-    return (resources.files("moraine3d") / "docs" / "reference" / name).read_text(
-        encoding="utf-8"
-    )
-
-
-# A reference section cites its example as `examples/<name>`; the
-# recipe lives in the package under docs/examples/<name>/<name>.star,
-# and the section's reply names it for `moraine docs examples/<name>`.
-EXAMPLE_CITATION = re.compile(r"`examples/([A-Za-z0-9_]+)`")
-
-
-def example_assets() -> list[str]:
-    """Shipped example asset files as `examples/...` paths, sorted (a
-    requirements file is printed beside its asset, not listed)."""
-    from importlib import resources
-
-    base = resources.files("moraine3d") / "docs" / "examples"
-    out = []
-    for project in base.iterdir():
-        if not project.is_dir():
-            continue
-        for f in project.iterdir():
-            if sources_mod.is_asset_file(f.name):
-                out.append(f"examples/{project.name}/{f.name}")
-        subs = project / "subassets"
-        if subs.is_dir():
-            out.extend(
-                f"examples/{project.name}/subassets/{f.name}"
-                for f in subs.iterdir() if sources_mod.is_asset_file(f.name)
-            )
-    return sorted(out)
-
-
-def example_text(path: str) -> str:
-    """The text of a shipped asset by its `examples/...` path."""
-    from importlib import resources
-
-    rel = path.split("/")[1:]
-    return (resources.files("moraine3d") / "docs" / "examples").joinpath(*rel).read_text(
-        encoding="utf-8"
-    )
-
-
-def _example_exists(path: str) -> bool:
-    from importlib import resources
-
-    rel = path.split("/")[1:]
-    return (resources.files("moraine3d") / "docs" / "examples").joinpath(*rel).is_file()
-
-
-def _cited_examples(text: str) -> list[str]:
-    """The shipped examples a section cites, as the `examples/<name>`
-    a reader asks for, in citation order, once each."""
-    shipped = set(example_assets())
-    return [
-        f"examples/{name}"
-        for name in dict.fromkeys(EXAMPLE_CITATION.findall(text))
-        if f"examples/{name}/{name}{sources_mod.RECIPE_EXT}" in shipped
-    ]
-
-
-def _cited_requirements(cited: list[str]) -> list[str]:
-    """The requirements files the cited examples hold, as the
-    `examples/<name>/requirements` a reader asks for: an example's
-    human-owned asserts are in that file, not in the root recipe the
-    citation prints."""
-    return [
-        f"{example}/requirements" for example in cited
-        if _example_exists(
-            f"{example}/{example.split('/')[1]}{sources_mod.REQUIREMENTS_EXT}"
-        )
-    ]
-
-
-def _print_example(query: str) -> int:
-    """`moraine docs examples/<name>` / `examples/<name>/subassets/<sub>`
-    / `examples/<name>/requirements` (the human's file beside the
-    root asset)."""
-    shipped = example_assets()
-    q = query.rstrip("/")
-    ext = sources_mod.RECIPE_EXT
-    if q.endswith(ext):
-        q = q[: -len(ext)]
-    parts = q.split("/")
-    candidates = [f"{q}/{parts[-1]}{ext}", f"{q}{ext}"] if len(parts) >= 2 else []
-    hit = next((c for c in candidates if c in shipped), None)
-    if (
-        len(parts) == 3 and parts[-1] == "requirements"
-        and f"examples/{parts[1]}/{parts[1]}{ext}" in shipped
-    ):
-        # The human's file beside a shipped root: the one path the
-        # listing does not name, resolved under the project it names.
-        req = f"examples/{parts[1]}/{parts[1]}{sources_mod.REQUIREMENTS_EXT}"
-        if not _example_exists(req):
-            raise MoraineError(
-                "unknown_example",
-                f"'{parts[1]}' ships no requirements file; 'moraine docs "
-                f"examples/{parts[1]}' prints its root asset",
-                example=parts[1],
-            )
-        hit = req
-    if hit is None:
-        names = sorted({p.split("/")[1] for p in shipped})
-        near = [n for n in names if parts[-1].lower() in n.lower()] if len(parts) >= 2 else []
-        hint = f"; did you mean: {', '.join(near)}" if near else ""
-        raise MoraineError(
-            "unknown_example",
-            f"no shipped example '{query}'{hint}; 'moraine docs examples' lists "
-            f"them, 'moraine docs examples/<name>' prints one",
-            examples=names, **({"did_you_mean": near} if near else {}),
-        )
-    _print_text(example_text(hit).rstrip())
+def _cmd_docs(args) -> int:
+    """The shipped reference (DESIGN 6): the listing and an error are
+    JSON, a section is its own text."""
+    out = reference.answer(args.section, _command_help)
+    if isinstance(out, dict):
+        _print(out)
+    else:
+        _print_text(out)
     return 0
 
 
-def _cmd_docs(args) -> int:
-    """The shipped reference (DESIGN 6): asset format, op contracts,
-    checks, assertions, CLI, journal — one file per topic, sliced by
-    section. The listing and an error are JSON; a section is its own
-    text, one heading's worth, with the sections under it and the
-    examples it cites named for the next call."""
-    from ..core.journal import unfenced_lines
-
-    docs: dict[str, list[str]] = {name: reference_text(name).splitlines() for name in REFERENCE_FILES}
-    headings: list[tuple[str, int, int, str]] = []  # (file, line index, level, title)
-    # A `#` line inside a fenced example (a journal layout, an asset
-    # file) is content, not a section boundary.
-    for name, lines in docs.items():
-        for i, line in unfenced_lines(lines):
-            m = re.match(r"^(#{2,3}) (.+)$", line)
-            if m:
-                headings.append((name, i, len(m.group(1)), m.group(2).strip()))
-    names = [
-        re.split(r"[\s(]", t, maxsplit=1)[0].rstrip(",:") for _, _, _, t in headings
-    ]
-    if not args.section:
-        listing = [
-            {"doc": name, "sections": [t for f, _, _, t in headings if f == name]}
-            for name in REFERENCE_FILES
-        ]
-        # The generated listing of the `mo` namespace sits beside the
-        # recipe's own file: what exists, then what each name means.
-        listing.insert(1, {"doc": API_DOC, "sections": [API_TITLE]})
-        _print({
-            "docs": listing,
-            "usage": "moraine docs <section> prints that section alone, as "
-                     "text, and names the sections under it and the examples "
-                     "it cites; <section> is the title's first "
-                     "whitespace-delimited token or the full title (e.g. "
-                     "'moraine docs place', 'moraine docs mated', 'moraine "
-                     "docs checker_texture'); 'moraine docs api' lists every "
-                     "builtin with its arguments; 'moraine docs examples' "
-                     "lists the shipped assets, 'moraine docs "
-                     "examples/<name>' prints one",
-        })
-        return 0
-    if args.section.lower().startswith("examples/"):
-        return _print_example(args.section)
-    q = args.section.lower()
-    if q in REFERENCE_FILES:
-        # The index's `doc` is a file, not a section: answer with what
-        # it holds, so the next call names one.
-        _print({
-            "doc": q,
-            "sections": [t for f, _, _, t in headings if f == q],
-            "usage": "moraine docs <section>; a file name lists its sections",
-        })
-        return 0
-    if q == API_DOC or q == API_TITLE.lower():
-        from ..recipe import api
-
-        _print_text(api.text())
-        return 0
-    # Exact first-token or full-title match first; else a case-insensitive
-    # full-title prefix that covers at least the first token (the guide
-    # names sections like "Asset assertions" whose heading carries a
-    # trailing qualifier; a partial token like `checker` stays a near miss).
-    exact = [
-        n for n, (_f, _i, _l, title) in enumerate(headings)
-        if names[n].lower() == q or title.lower() == q
-    ]
-    prefix = [
-        n for n, (_f, _i, _l, title) in enumerate(headings)
-        if title.lower().startswith(q) and q.startswith(names[n].lower())
-    ]
-    hit = exact[:1] or (prefix if len(prefix) == 1 else [])
-    if hit:
-        doc, i, level, title = headings[hit[0]]
-        lines = docs[doc]
-        end = len(lines)
-        under: list[str] = []
-        for n, (f, j, lvl, _t) in enumerate(headings[hit[0] + 1:], hit[0] + 1):
-            if f != doc:
-                break  # a section never crosses its file
-            if end == len(lines):
-                end = j  # the section's own text stops at the next heading
-            if lvl <= level:
-                break
-            under.append(_t.split(" (")[0])
-        text = "\n".join(lines[i:end]).rstrip()
-        tail = []
-        held = _number_types(names[hit[0]])
-        if held:
-            # The number type each param holds (DESIGN 4.8), from the
-            # declarations the build reads, so it cannot lag them.
-            tail.append("numbers: " + ", ".join(f"{p} {k}" for p, k in held.items()))
-        if under:
-            tail.append("sections: " + ", ".join(under) + "  (moraine docs <section>)")
-        cited = _cited_examples(text)
-        if cited:
-            tail.append("examples: " + ", ".join(cited) + "  (moraine docs examples/<name>)")
-        # An operator's use is in the recipe: a requirements file
-        # calls none (DESIGN 4.8), so its section names none.
-        beside = [] if _operator_source(names[hit[0]]) else _cited_requirements(cited)
-        if beside:
-            tail.append(
-                "requirements: " + ", ".join(beside)
-                + "  (moraine docs examples/<name>/requirements)"
-            )
-        _print_text(text + ("\n\n" + "\n".join(tail) if tail else ""))
-        return 0
-    # A command the reference holds no section for answers with its own
-    # help (DESIGN 6): the flags are stated once, in the parser.
-    command = _command_parsers().get(q)
-    if command is not None:
-        _print_text(command.format_help().rstrip())
-        return 0
-    # The start of a word in a section name or title is the common miss
-    # (`checker` for `checker_texture`, `assertions` for `Asset
-    # assertions`): name the candidates instead of sending the reader back
-    # to the full listing — the first token when it carries the query,
-    # else the full title (both resolve as a section argument). Inside a
-    # word the query is another word's letters (`init` in `definitions`).
-    starts = re.compile(r"(?<![a-z0-9])" + re.escape(q))
-    near = sorted({
-        names[n] if starts.search(names[n].lower()) else title
-        for n, (_f, _i, _l, title) in enumerate(headings)
-        if starts.search(names[n].lower()) or starts.search(title.lower())
-    })
-    hint = f"; did you mean: {', '.join(near)}" if near else ""
-    raise MoraineError(
-        "unknown_section",
-        f"no section '{args.section}' in the shipped reference{hint}; "
-        f"run 'moraine docs' to list sections",
-        **({"did_you_mean": near} if near else {}),
-    )
+def _command_help(name: str) -> str | None:
+    """A command's own help, or None for no such command."""
+    command = _command_parsers().get(name)
+    return None if command is None else command.format_help().rstrip()
 
 
 def _command_parsers() -> dict[str, argparse.ArgumentParser]:
@@ -1623,48 +1116,6 @@ def _command_parsers() -> dict[str, argparse.ArgumentParser]:
     for action in build_parser()._actions:
         if isinstance(action, argparse._SubParsersAction):
             return dict(action.choices)
-    return {}
-
-
-def _operator_source(section: str):
-    """The source file of the operator a section documents, or None
-    for any other section."""
-    from importlib import resources
-
-    # By the directory's own spelling: a path lookup would match
-    # another case on a case-insensitive filesystem.
-    name = f"{section}.py"
-    return next(
-        (f for f in (resources.files("moraine3d") / "ops").iterdir() if f.name == name),
-        None,
-    )
-
-
-def _number_types(section: str) -> dict:
-    """The number params of the operator a section documents, each
-    with its type; empty for any other section. The declaration is
-    read from the operator's source, where it is a literal: importing
-    the module would load its kernels to print one line."""
-    import ast
-
-    from ..core import numbers
-
-    source = _operator_source(section)
-    if source is None:
-        return {}
-    for node in ast.parse(source.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.Assign):
-            targets = node.targets
-        elif isinstance(node, ast.AnnAssign):
-            targets = [node.target]
-        else:
-            continue
-        if any(isinstance(t, ast.Name) and t.id == "PARAM_KINDS" for t in targets):
-            held = {
-                key.value: getattr(numbers, kind.attr)
-                for key, kind in zip(node.value.keys, node.value.values)
-            }
-            return {p: k for p, k in held.items() if k != numbers.OTHER}
     return {}
 
 
@@ -2072,7 +1523,7 @@ def build_parser() -> argparse.ArgumentParser:
     # Help says how a command is called and the reference what it
     # reports (DESIGN 6), so the help of a command with a section names
     # the section.
-    for name in DOCUMENTED_COMMANDS:
+    for name in reference.DOCUMENTED_COMMANDS:
         p = sub.choices[name]
         pointer = f"What it reports and how it is used: 'moraine docs {name}'."
         p.epilog = f"{p.epilog}\n\n{pointer}" if p.epilog else pointer

@@ -193,7 +193,7 @@ def test_the_reference_reads_every_operators_declaration():
     """DESIGN 4.8: the types `moraine docs <op>` lists are the
     declaration the build reads, for every registered operator, though
     the reference reads it without importing the operator (DESIGN 3)."""
-    from moraine3d.app.cli import _number_types
+    from moraine3d.app.reference import _number_types
 
     for name in ops.names():
         declared = {
