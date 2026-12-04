@@ -568,3 +568,14 @@ def test_a_referenced_assets_warning_stays_in_its_own_report(tmp_path, monkeypat
     rows, held = unquantified(project)
     assert rows == []
     assert [(e["assert"], e["asset"]) for e in held] == [("posts_on_pad", "subassets/part.star")]
+
+
+def test_a_reference_path_carries_no_nul(tmp_path):
+    """DESIGN 4.6: a reference path the filesystem cannot spell (an
+    embedded NUL) refuses as the escape it is, never as an internal
+    error."""
+    err = refusal(
+        tmp_path,
+        'mo.output("a", mo.asset_ref("subassets/pa\x00nel.star", "panel", id = "a"))\n',
+    )
+    assert err.code == "ref_escape"

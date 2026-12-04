@@ -151,7 +151,7 @@ def test_server_channels_fail_fast_without_a_server(monkeypatch, capsys):
     def no_network(req, timeout=None):
         raise AssertionError("the request must not be sent")
 
-    monkeypatch.setattr("urllib.request.urlopen", no_network)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", no_network)
     for argv in (["screenshot"], ["pins", "list"]):
         assert main(argv) == 1
         err = json.loads(capsys.readouterr().out)["error"]
@@ -521,7 +521,7 @@ def _mock_screenshot_server(monkeypatch, png: bytes, meta: dict):
         return io.BytesIO(json.dumps(envelope).encode("utf-8"))
 
     _server_answers(monkeypatch)
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", fake_urlopen)
     return bodies
 
 
@@ -595,7 +595,7 @@ def _mock_pins_server(monkeypatch, answer: dict):
         return io.BytesIO(json.dumps(answer).encode("utf-8"))
 
     _server_answers(monkeypatch)
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", fake_urlopen)
     calls.roots = roots
     return calls
 
@@ -653,7 +653,7 @@ def test_pins_cli_maps_no_server_and_records_the_command(tmp_path, monkeypatch, 
         raise urllib.error.URLError(ConnectionRefusedError(10061, "refused"))
 
     _server_answers(monkeypatch)
-    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", refuse)
     assert main(["pins", "list"]) == 1
     err = json.loads(capsys.readouterr().out)["error"]
     assert err["code"] == "no_server" and "moraine serve" in err["message"]
@@ -675,7 +675,7 @@ def test_screenshot_non_envelope_response_is_actionable(tmp_path, monkeypatch, c
 
     _server_answers(monkeypatch)
     monkeypatch.setattr(
-        "urllib.request.urlopen",
+        "moraine3d.app.client._OPENER.open",
         lambda req, timeout=None: io.BytesIO(b"\x89PNG raw pre-upgrade body"),
     )
     out = tmp_path / "skew.png"
@@ -699,7 +699,7 @@ def test_screenshot_timeout_is_actionable(monkeypatch, capsys):
         raise TimeoutError("timed out")
 
     _server_answers(monkeypatch)
-    monkeypatch.setattr("urllib.request.urlopen", slow)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", slow)
     assert main(["screenshot"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["error"]["code"] == "screenshot_timeout"
@@ -708,7 +708,7 @@ def test_screenshot_timeout_is_actionable(monkeypatch, capsys):
     def slow_wrapped(req, timeout=None):
         raise urllib.error.URLError(TimeoutError("timed out"))
 
-    monkeypatch.setattr("urllib.request.urlopen", slow_wrapped)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", slow_wrapped)
     assert main(["screenshot"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["error"]["code"] == "screenshot_timeout"
@@ -724,7 +724,7 @@ def test_screenshot_camera_flag_conflict_is_local(monkeypatch, capsys):
     def no_network(req, timeout=None):
         raise AssertionError("conflict must not reach the server")
 
-    monkeypatch.setattr("urllib.request.urlopen", no_network)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", no_network)
     assert main(["screenshot", "--view", "front", "--azimuth", "30"]) == 1
     payload = json.loads(capsys.readouterr().out)
     assert payload["error"]["code"] == "camera_conflict"
@@ -736,7 +736,7 @@ def test_screenshot_bad_target(monkeypatch, capsys):
     from moraine3d.app.cli import main
 
     monkeypatch.setattr(
-        "urllib.request.urlopen",
+        "moraine3d.app.client._OPENER.open",
         lambda req, timeout=None: (_ for _ in ()).throw(AssertionError("no network")),
     )
     assert main(["screenshot", "--target", "1,2"]) == 1
@@ -753,7 +753,7 @@ def test_screenshot_rejects_nonfinite_camera_locally(monkeypatch, capsys):
     from moraine3d.app.cli import main
 
     monkeypatch.setattr(
-        "urllib.request.urlopen",
+        "moraine3d.app.client._OPENER.open",
         lambda req, timeout=None: (_ for _ in ()).throw(AssertionError("no network")),
     )
     for argv in (["--azimuth", "inf"], ["--elevation", "nan"], ["--distance", "inf"],
@@ -787,7 +787,7 @@ def test_port_range_is_validated_before_evaluating(tmp_path, monkeypatch, capsys
 
     monkeypatch.setattr("moraine3d.app.server.run", lambda *a, **k: (_ for _ in ()).throw(
         AssertionError("serve must not start")))
-    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout=None: (_ for _ in ()).throw(
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", lambda req, timeout=None: (_ for _ in ()).throw(
         AssertionError("no request")))
     for argv in (["serve", "--port", "99999"], ["serve", "--port", "0"],
                  ["screenshot", "--port", "-1"]):
@@ -1675,6 +1675,36 @@ def test_export_out_follows_a_link_before_the_step_up_after_it(tmp_path, monkeyp
     assert (base / "exports" / "alpha.glb").is_file()
 
 
+def test_export_refuses_a_linked_destination_directory(tmp_path, monkeypatch, capsys):
+    """DESIGN 6: an export directory that is itself a symlink or
+    junction — a planted `exports` link included — is refused, so the
+    pair never lands in a tree the path does not show."""
+    import json
+
+    import pytest
+
+    from moraine3d.app.cli import main
+    from support.links import link_dir
+
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
+    ws = _write_workspace(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        link_dir(elsewhere, ws / "alpha" / "exports")
+    except OSError as e:
+        pytest.skip(f"cannot create a directory link here: {e}")
+
+    assert main(["export", str(ws / "alpha")]) == 1
+    err = json.loads(capsys.readouterr().out)["error"]
+    assert err["code"] == "export_refused"
+    assert "symlink or junction" in err["message"]
+    # The error names the link itself - the fix is there, never at
+    # the target the link resolves to.
+    assert "exports" in err["message"] and "elsewhere" not in err["message"]
+    assert list(elsewhere.iterdir()) == []
+
+
 def test_export_sweep_names_a_linked_recipe_by_its_target(tmp_path, monkeypatch, capsys):
     """DESIGN 6: the paths two projects would write are those the
     export writes. A linked recipe exports under its target's name, so
@@ -1999,7 +2029,7 @@ def _mock_status_server(monkeypatch, answer):
         return io.BytesIO(json.dumps(answer).encode("utf-8"))
 
     _server_answers(monkeypatch)
-    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", fake_urlopen)
 
 
 def test_validate_and_stats_carry_the_serving_watch(tmp_path, monkeypatch, capsys):
@@ -2056,7 +2086,7 @@ def test_status_probe_treats_a_non_http_listener_as_nothing_known(monkeypatch, c
         raise http.client.BadStatusLine("-ERR unknown command 'GET'")
 
     _server_answers(monkeypatch)
-    monkeypatch.setattr("urllib.request.urlopen", bad_line)
+    monkeypatch.setattr("moraine3d.app.client._OPENER.open", bad_line)
     proj = _write_project(_tmp_dir())
     _recipe(proj, GREEN_ASSET, "asset")
     assert main(["stats", str(proj)]) == 0
@@ -2313,3 +2343,109 @@ def test_screenshot_sends_given_knob_values_typed_by_the_declaration(tmp_path, m
     monkeypatch.chdir(empty)
     assert main(["screenshot", "-o", str(tmp_path / "s.png"), "--param", "w=1.5"]) == 1
     assert json.loads(capsys.readouterr().out)["error"]["code"] == "param_needs_project"
+
+
+def test_init_refuses_a_linked_guide_destination(tmp_path, capsys):
+    """DESIGN 6: an init destination that is a symlink is refused
+    before the write, so workspace content cannot redirect a factory
+    write onto another file."""
+    import json
+
+    import pytest
+
+    from moraine3d.app.cli import main
+
+    outside = tmp_path / "outside.md"
+    outside.write_text("precious", encoding="utf-8")
+    ws = tmp_path / "ws"
+    (ws / ".moraine").mkdir(parents=True)
+    try:
+        (ws / ".moraine" / "guide.md").symlink_to(outside)
+    except OSError as e:  # e.g. symlink-restricted environment
+        pytest.skip(f"cannot create a file link here: {e}")
+    assert main(["init", str(ws)]) == 1
+    err = json.loads(capsys.readouterr().out)
+    assert err["error"]["code"] == "init_refused"
+    assert outside.read_text(encoding="utf-8") == "precious"
+
+
+def test_init_refuses_a_broken_link_scaffold_destination(tmp_path, capsys):
+    """DESIGN 6: a broken link does not exist() yet still redirects a
+    write — init refuses it instead of creating the link's target."""
+    import json
+
+    import pytest
+
+    from moraine3d.app.cli import main
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    try:
+        (ws / "AGENTS.md").symlink_to(ws / "missing.md")
+    except OSError as e:  # e.g. symlink-restricted environment
+        pytest.skip(f"cannot create a file link here: {e}")
+    assert main(["init", str(ws)]) == 1
+    err = json.loads(capsys.readouterr().out)
+    assert err["error"]["code"] == "init_refused"
+    assert not (ws / "missing.md").exists()
+
+
+def test_init_refuses_a_linked_moraine_dir(tmp_path, capsys):
+    """DESIGN 6: a `.moraine` that is a junction or symlink would
+    carry the guide write into another tree — refused, junctions
+    needing no privilege to plant."""
+    import json
+
+    import pytest
+
+    from moraine3d.app.cli import main
+    from support.links import link_dir
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    try:
+        link_dir(elsewhere, ws / ".moraine")
+    except OSError as e:
+        pytest.skip(f"cannot create a directory link here: {e}")
+    assert main(["init", str(ws)]) == 1
+    err = json.loads(capsys.readouterr().out)
+    assert err["error"]["code"] == "init_refused"
+    assert list(elsewhere.iterdir()) == []
+
+
+def test_screenshot_refuses_a_linked_output(tmp_path, monkeypatch, capsys):
+    """`screenshot -o` never writes through a link (DESIGN 6): a linked
+    target is refused before any byte lands at the link's destination."""
+    import json
+
+    import pytest
+
+    from moraine3d.app.cli import main
+
+    _mock_screenshot_server(monkeypatch, b"png", dict(_SHOT_META))
+    outside = tmp_path / "elsewhere.png"
+    out = tmp_path / "shot.png"
+    try:
+        out.symlink_to(outside)
+    except OSError as e:  # e.g. symlink-restricted environment
+        pytest.skip(f"cannot create a file link here: {e}")
+    assert main(["screenshot", "-o", str(out)]) == 1
+    err = json.loads(capsys.readouterr().out)
+    assert err["error"]["code"] == "write_refused"
+    assert not outside.exists()
+
+
+def test_server_channel_ignores_proxy_settings():
+    """The channel speaks to 127.0.0.1 directly: its opener carries no
+    proxy handler at all (an empty ProxyHandler displaces the
+    env-reading default and, handling no scheme, registers nothing), so
+    HTTP(S)_PROXY can neither blackhole the loopback channel nor put a
+    proxy in a position to answer for it."""
+    import urllib.request
+
+    from moraine3d.app.client import _OPENER
+
+    assert not any(isinstance(h, urllib.request.ProxyHandler)
+                   for h in _OPENER.handlers)

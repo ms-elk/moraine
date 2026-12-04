@@ -1496,3 +1496,92 @@ def test_channels_refuse_a_request_sent_for_another_root(tmp_path, monkeypatch):
         _Request({}, method="GET", query={"project": "alpha"}, headers=own)
     ))
     assert resp.status == 200
+
+
+def test_a_root_header_the_filesystem_cannot_spell_is_a_wrong_root(tmp_path):
+    """A root header that unquotes to a path the filesystem cannot
+    spell (an embedded NUL) answers `wrong_workspace` like any foreign
+    root (DESIGN 6) — never an unhandled 500."""
+    server = _server(tmp_path)
+    resp = server._refuse_other_root(
+        _Request({}, headers={"X-Moraine-Root": "%00"})
+    )
+    assert resp is not None and resp.status == 400
+    assert json.loads(resp.body)["error"]["code"] == "wrong_workspace"
+
+
+def test_host_gate_names_this_server_alone():
+    """DESIGN 7.2: `Host` is checked on every route — only a loopback
+    host at the bound port names this server; any other value means the
+    socket was reached under a foreign name (DNS rebinding) and the
+    request is refused."""
+    from moraine3d.app import wire
+
+    for good in ("127.0.0.1:8642", "localhost:8642", "[::1]:8642"):
+        assert wire.host_allowed(_Request({}, headers={"Host": good}), 8642), good
+    for bad in (
+        {"Host": "evil.example:8642"},  # foreign name on the right port
+        {"Host": "127.0.0.1:9999"},     # another program's port
+        {"Host": "127.0.0.1"},          # the scheme default, not this server
+        {"Host": "127.0.0.1:bogus"},
+        {},                             # no Host at all
+    ):
+        assert not wire.host_allowed(_Request({}, headers=bad), 8642), bad
+    # Not yet bound: no request names this server.
+    assert not wire.host_allowed(_Request({}, headers={"Host": "127.0.0.1:8642"}), None)
+
+
+def test_host_gate_guards_every_route_and_bad_ws_json_costs_its_frame(tmp_path, monkeypatch):
+    """DESIGN 7.2: a request that reaches the socket under a foreign
+    `Host` is refused 403 on every route — API and page alike — while
+    plain loopback requests (the CLI's, no Origin) pass, DELETE
+    included (the local single-user contract). A WebSocket text frame
+    nested past the JSON parser's depth costs that frame only, never
+    the socket."""
+    import aiohttp
+    from aiohttp import web
+
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
+    server = _server(tmp_path)
+    server.open_browser = False
+    port = _free_port()
+    server.port = port
+    base = f"http://127.0.0.1:{port}"
+
+    async def go():
+        runner = web.AppRunner(server.build_app(), access_log=None)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", port)
+        await site.start()
+        try:
+            async with aiohttp.ClientSession() as http:
+                for path in ("/api/status", "/api/pins", "/"):
+                    async with http.get(base + path) as resp:
+                        assert resp.status == 200, path
+                    async with http.get(
+                        base + path, headers={"Host": f"evil.example:{port}"},
+                    ) as resp:
+                        assert resp.status == 403, path
+                        body = await resp.json()
+                        assert body["error"]["code"] == "forbidden"
+                async with http.delete(base + "/api/pins") as resp:
+                    assert resp.status == 200
+                ws = await http.ws_connect(base + "/ws")
+                while True:  # drain the snapshot; param_schema ends it
+                    msg = await ws.receive(timeout=5)
+                    assert msg.type == aiohttp.WSMsgType.TEXT
+                    if json.loads(msg.data)["type"] == "param_schema":
+                        break
+                await ws.send_str("[" * 100_000)
+                while True:  # broadcasts may still flow — never a close
+                    try:
+                        msg = await ws.receive(timeout=0.5)
+                    except asyncio.TimeoutError:
+                        break
+                    assert msg.type == aiohttp.WSMsgType.TEXT, msg
+                assert len(server.clients) == 1
+                await ws.close()
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(go())

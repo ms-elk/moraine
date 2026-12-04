@@ -293,3 +293,69 @@ def test_fail_keeps_what_it_was_told_however_it_was_passed(tmp_path, call, said)
     keyword."""
     err = refusal(tmp_path, f"def need():\n    {call}\n\nneed()\n")
     assert err.message == f"'need' refused what it was called with: {said}"
+
+
+def test_fail_prints_a_handle_as_its_node(tmp_path):
+    """A `fail()` handed a node handle names it as the recipe reads it,
+    `node('<id>')`, never a bare object address (DESIGN 8.2: errors are
+    actionable)."""
+    err = refusal(
+        tmp_path,
+        'def need(part):\n    fail("unsupported part:", part)\n\n'
+        'b = mo.box(id = "b", size = [1, 1, 1])\nneed(b)\n',
+    )
+    assert "unsupported part: node('b')" in err.message
+
+
+def test_a_runaway_recipe_is_refused_by_the_execution_budget(tmp_path, monkeypatch):
+    """DESIGN 4.8: the build adds the bounds the language leaves to it —
+    a run past the execution budget is refused instead of running away
+    with the process."""
+    monkeypatch.setattr(dialect, "BUDGET_POLLS", 10)
+    err = refusal(
+        tmp_path,
+        "def busy():\n"
+        "    x = 0\n"
+        "    for i in range(1000000):\n"
+        "        x += 1\n"
+        "    return x\n"
+        "\n"
+        "y = busy()\n"
+        'mo.output("a", mo.box(id = "a", size = [1, 1, 1]))\n',
+    )
+    assert err.code == "recipe_budget"
+    assert "execution budget" in err.message
+
+
+def test_one_execution_budget_covers_the_referenced_assets(tmp_path, monkeypatch):
+    """DESIGN 4.8: the execution budget bounds the whole run, so work
+    split across referenced assets draws one budget down together and a
+    build of many assets cannot spend many budgets."""
+    busy = (
+        "def busy():\n"
+        "    x = 0\n"
+        "    for i in range(100000):\n"
+        "        x += 1\n"
+        "    return x\n"
+        "\n"
+        "y = busy()\n"
+    )
+    # What one run of `busy` costs, counted at the interpreter itself.
+    polls = 0
+
+    def tick():
+        nonlocal polls
+        polls += 1
+
+    ast = sl.parse("probe.star", busy, dialect.dialect(load=False))
+    sl.eval_with(dialect.options(tick), sl.Module(), ast, dialect.recipe_globals())
+    assert polls > 4  # heavy enough that half a run is measurable
+
+    monkeypatch.setattr(dialect, "BUDGET_POLLS", polls + polls // 2)
+    sub = busy + 'mo.output("main", mo.box(id = "s", size = [1, 1, 1]))\n'
+    main = busy + 'mo.output("a", mo.asset_ref("subassets/part.star", "main", id = "a"))\n'
+    # Each recipe fits the budget alone...
+    build_recipe(tmp_path / "alone", sub)
+    # ...and the two together are refused: a reference never resets it.
+    err = refusal(tmp_path / "ref", main, files={"subassets/part.star": sub})
+    assert err.code == "recipe_budget"

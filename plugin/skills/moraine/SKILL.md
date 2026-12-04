@@ -22,7 +22,9 @@ What to run next depends on the answer:
   report gets read against the wrong version. If `uv` is missing,
   install it first (https://docs.astral.sh/uv/); it also provisions
   the Python 3.12+ Moraine requires. If `moraine` is still not found
-  after the install, run `uv tool update-shell` and open a new shell.
+  after the install, run `uv tool update-shell` — it edits the shell's
+  own startup file to put uv's tool directory on PATH — and open a
+  new shell.
 - Installed, and the human asked to upgrade:
   `uv tool upgrade moraine3d`, then confirm `moraine --version`
   changed

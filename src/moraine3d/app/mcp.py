@@ -23,6 +23,9 @@ from pathlib import Path
 from typing import Callable
 
 from .. import dist_version
+from ..core import asset as asset_mod
+from ..errors import MoraineError
+from . import export_paths
 from .channel import DEFAULT_PORT, VIEWS
 
 Runner = Callable[..., tuple[int, dict]]
@@ -89,7 +92,8 @@ def _tool_query(a: dict) -> list[str]:
 
 
 def _tool_export(a: dict) -> list[str]:
-    argv = ["export", a.get("project", ".")]
+    _check_export(a.get("project", "."), a.get("out"))
+    argv = ["export"]
     if a.get("profile") is not None:
         argv += ["--profile", a["profile"]]
     if a.get("out") is not None:
@@ -98,23 +102,29 @@ def _tool_export(a: dict) -> list[str]:
         argv.append("--bake-instances")
     if a.get("recompute"):
         argv.append("--recompute")
-    return argv
+    # The project goes after '--': one spelled like an option must reach
+    # the parser as the positional, never as an option such as -o.
+    return argv + ["--", a.get("project", ".")]
 
 
 def _tool_screenshot(a: dict) -> list[str]:
     argv = ["screenshot"]
-    if a.get("project") is not None:
-        argv.append(a["project"])
     for key in ("view", "azimuth", "elevation", "distance", "size"):
         if a.get(key) is not None:
             argv += ["--" + key, str(a[key])]
     if a.get("target") is not None:
         argv += ["--target", ",".join(str(v) for v in a["target"])]
     if a.get("out") is not None:
-        argv += ["-o", a["out"]]
+        argv += ["-o", _checked_out(a["out"], project=a.get("project"),
+                                    suffix=".png")]
     for pid, value in (a.get("params") or {}).items():
         argv += ["--param", f"{pid}={value if isinstance(value, str) else json.dumps(value)}"]
-    return argv + _port(a)
+    argv += _port(a)
+    if a.get("project") is not None:
+        # After '--' (see _tool_export): a project spelled like an
+        # option must reach the parser as the positional.
+        argv += ["--", a["project"]]
+    return argv
 
 
 def _tool_docs(a: dict) -> list[str]:
@@ -123,6 +133,72 @@ def _tool_docs(a: dict) -> list[str]:
 
 def _port(a: dict) -> list[str]:
     return ["--port", str(a["port"])] if a.get("port") is not None else []
+
+
+def _write_range(project: str | None) -> list[Path]:
+    """Where a write may land on this surface, a tool call being the
+    agent's only file write: the working directory and the project as
+    the caller named it. A named file gives the project its path sits
+    in, its own link unfollowed, so the target of a linked recipe
+    stays outside the range. The CLI run by a human keeps its own
+    contract."""
+    cwd = Path.cwd().resolve()
+    if project is None:
+        return [cwd]
+    named = cwd / project
+    if not named.is_file():
+        return [cwd, named.resolve()]
+    home = named.parent.resolve()
+    if home.name.lower() == asset_mod.SUBASSETS_DIR:
+        home = home.parent
+    if asset_mod.is_ir_file(named) and home.name.lower() == asset_mod.BUILD_DIR:
+        home = home.parent
+    return [cwd, home]
+
+
+def _check_export(project: str, raw: str | None) -> None:
+    """Refuse an export that would write outside the range. The
+    directories are the command's own derivation, so a workspace sweep
+    is checked at each member and a linked recipe at the project it
+    resolves to, with the default 'out' as with a given one."""
+    out = export_paths.OUT_DEFAULT if raw is None else raw
+    try:
+        allowed = _write_range(project)
+        try:
+            dirs = export_paths.destinations(project, out)
+        except MoraineError:
+            # The command refuses this target before any write; 'out'
+            # is still held to the project as named.
+            dirs = [allowed[-1] / out]
+        finals = [d.resolve() for d in dirs]
+    except (ValueError, OSError, RuntimeError):
+        # RuntimeError: this Python's resolve() on a link loop.
+        raise ValueError(f"'out' is not a writable path: {out!r}")
+    for final in finals:
+        if not any(final.is_relative_to(base) for base in allowed):
+            raise ValueError(
+                f"the export would write to '{final}', outside the working "
+                "directory and the project; a link in the project or in "
+                "'out' leads there"
+            )
+
+
+def _checked_out(raw: str, *, project: str | None = None, suffix: str) -> str:
+    """A screenshot's 'out', held to the range and to its suffix; the
+    command reads it against the working directory."""
+    if not raw.lower().endswith(suffix):
+        raise ValueError(f"'out' must end in {suffix}")
+    try:
+        allowed = _write_range(project)
+        final = (allowed[0] / raw).resolve()
+    except (ValueError, OSError, RuntimeError):
+        raise ValueError(f"'out' is not a writable path: {raw!r}")
+    if not any(final.is_relative_to(base) for base in allowed):
+        raise ValueError(
+            "'out' must stay inside the working directory"
+            + (" or the project" if project is not None else "")
+        )
+    return raw
 
 
 TOOLS: dict[str, tuple[str, dict, object]] = {

@@ -268,12 +268,24 @@ def _read(files: _Files, path: Path, shown: str, at: str | None) -> str:
         ) from e
 
 
+class _Budget:
+    """One build's execution budget (DESIGN 4.8), shared by every file
+    and referenced asset of the build — per-asset budgets would let a
+    build of many assets spend many budgets."""
+
+    __slots__ = ("polls_left",)
+
+    def __init__(self):
+        self.polls_left = dialect.BUDGET_POLLS
+
+
 class _Run:
     """One asset's recipe files, run into one session."""
 
     def __init__(self, session: host.Session, project: Path, root: Path,
                  files: _Files, named_at: str | None = None,
-                 read: set[Path] | None = None):
+                 read: set[Path] | None = None,
+                 budget: _Budget | None = None):
         self.read = read if read is not None else set()
         self.files = files
         self.session = session
@@ -287,6 +299,7 @@ class _Run:
         self.loader = sl.FileLoader(self._load)
         self.builtins = _builtins()
         self.in_bootstrap = False
+        self.budget = budget if budget is not None else _Budget()
 
     def _shown(self, name: str) -> str:
         """A project-relative name as sites and reports show it."""
@@ -332,13 +345,46 @@ class _Run:
             finally:
                 self.in_bootstrap = False
             ast = sl.parse(shown, source, dialect.dialect(load=role != host.REQUIREMENTS))
-            sl.eval_with(dialect.options(), module, ast, self.globals, self.loader)
+            sl.eval_with(
+                dialect.options(self._spend), module, ast, self.globals, self.loader,
+            )
         except (sl.StarlarkError, BuildError) as e:
             raise self._raise(e) from None
+        except BaseException as e:
+            # The interpreter's Rust panics (an out-of-memory string or
+            # list, a slot the pin left unguarded) reach Python as
+            # pyo3's PanicException, a direct BaseException subclass
+            # whose module exists only once one was raised — so it is
+            # told apart by name, and everything else re-raises.
+            if type(e).__name__ != "PanicException":
+                raise
+            raise self._raise(BuildError(
+                "interpreter_panic",
+                f"the interpreter gave up on '{shown}' ({e}); a recipe "
+                f"lays out nodes and leaves bulk data to operators - "
+                f"shrink the allocation",
+                file=shown,
+            )) from None
         finally:
             self.loading.pop()
             _local.session = outer
         return module
+
+    def _spend(self) -> bool:
+        """The build's execution budget (DESIGN 4.8): the interpreter
+        polls here about every thousand instructions, across every file
+        and asset of the build, and past the budget the build is
+        refused rather than left to run away."""
+        self.budget.polls_left -= 1
+        if self.budget.polls_left < 0:
+            raise BuildError(
+                "recipe_budget",
+                f"the build ran past its execution budget "
+                f"(~{dialect.BUDGET_POLLS * 1000:,} Starlark steps); a "
+                f"recipe lays out nodes and leaves bulk computation to "
+                f"operators - cut the loop work",
+            )
+        return False
 
     def _check_own(self, path: Path, name: str, shown: str) -> None:
         """Refuse a recipe file reached through a link (DESIGN 4.8):
@@ -388,7 +434,7 @@ class _Run:
         grammar under them: project-relative, forward slashes, no way
         out of the project."""
         if (
-            "\\" in name or name.startswith("/")
+            "\\" in name or "\x00" in name or name.startswith("/")
             or PureWindowsPath(name).is_absolute()
             or any(part in ("", ".", "..") for part in name.split("/"))
         ):
@@ -445,6 +491,7 @@ class _Build:
         self.readings: dict[Path, uses.Reading | None] = {}
         self.memo: dict[tuple[Path, str], BuiltAsset] = {}
         self.building: list[Path] = []
+        self.budget = _Budget()
 
     # -- one asset ------------------------------------------------
 
@@ -482,7 +529,7 @@ class _Build:
         )
         run = _Run(
             session, project, self.root, self.files,
-            named_at=offered_site, read=self.read,
+            named_at=offered_site, read=self.read, budget=self.budget,
         )
         name = recipe.relative_to(project).as_posix()
         self.building.append(recipe)
@@ -653,8 +700,17 @@ class _Build:
     def _sub_asset(self, session: host.Session, ref: host.Reference,
                    project: Path) -> Path:
         rel = ref.asset
-        absolute = PureWindowsPath(rel).is_absolute() or rel.startswith("/")
-        if absolute or not (project / rel).resolve().is_relative_to(project):
+        # An absolute path is refused before the filesystem is asked:
+        # resolving it could stall on a dead UNC share.
+        escapes = PureWindowsPath(rel).is_absolute() or rel.startswith("/")
+        if not escapes:
+            try:
+                escapes = not (project / rel).resolve().is_relative_to(project)
+            except (ValueError, OSError):
+                # A path the filesystem cannot even spell (an embedded
+                # NUL) must refuse like any other escape, not crash.
+                escapes = True
+        if escapes:
             raise session.fail(
                 "ref_escape",
                 f"asset_ref path '{rel}' leaves the project directory; a "

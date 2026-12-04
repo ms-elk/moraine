@@ -27,6 +27,14 @@ INTERPRETER = "starlark-pyo3"
 # takes one frame of it.
 CALL_DEPTH_CAP = 50
 
+# The execution budget (DESIGN 4.8), counted in the interpreter's
+# cancellation polls — one poll per ~1000 bytecode instructions, so the
+# budget is deterministic for a pinned interpreter where a wall-clock
+# cut-off would differ per machine. One budget spans every file of one
+# build. The ceiling is orders of magnitude above what laying out a
+# node graph costs; only bulk computation in recipe code reaches it.
+BUDGET_POLLS = 100_000
+
 # The name a recipe module loads its builtins under. Not a file: the
 # build evaluates the load itself before the recipe runs, and refuses
 # the name anywhere a recipe writes it.
@@ -70,8 +78,10 @@ def prelude_globals() -> sl.Globals:
     )
 
 
-def options() -> sl.EvalOptions:
-    return sl.EvalOptions(max_callstack_size=CALL_DEPTH_CAP)
+def options(check_cancelled=None) -> sl.EvalOptions:
+    return sl.EvalOptions(
+        max_callstack_size=CALL_DEPTH_CAP, check_cancelled=check_cancelled,
+    )
 
 
 # The functions whose result the host's library rounds differently

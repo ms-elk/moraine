@@ -42,7 +42,7 @@ def test_screenshot_rejects_bad_size(tmp_path):
     assert payload["error"]["code"] == "bad_size"
 
 
-_PNG_B64 = base64.b64encode(b"\x89PNG fake").decode("ascii")
+_PNG_B64 = base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
 
 
 def _shoot(server, body, monkeypatch, *, reply_extra=None):
@@ -71,6 +71,25 @@ def _shoot(server, body, monkeypatch, *, reply_extra=None):
         return req, resp.status, json.loads(resp.body)
 
     return asyncio.run(go())
+
+
+def test_screenshot_result_must_be_a_base64_png_string(tmp_path, monkeypatch):
+    """A viewer reply whose png is not a string, not base64, or not PNG
+    bytes answers 502 `bad_screenshot` — errors are actionable (DESIGN
+    8.2), never a TypeError 500, and foreign bytes never pass through
+    as a render."""
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
+    server = _server(tmp_path)
+    for bad in (
+        7, None, True,
+        "@@not base64@@",
+        base64.b64encode(b"GIF89a not a png").decode("ascii"),
+    ):
+        req, status, payload = _shoot(
+            server, {}, monkeypatch, reply_extra={"png": bad}
+        )
+        assert status == 502, bad
+        assert payload["error"]["code"] == "bad_screenshot", bad
 
 
 def test_screenshot_renders_file_state_not_overrides(tmp_path, monkeypatch):

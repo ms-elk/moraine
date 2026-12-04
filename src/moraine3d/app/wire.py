@@ -25,6 +25,25 @@ def log(event: str, **fields) -> None:
     print(json.dumps({"event": event, **fields}, separators=(",", ":")), flush=True)
 
 
+def host_allowed(req: web.Request, port: int | None) -> bool:
+    """The ``Host`` gate on every route: the header must name this
+    server itself — a loopback host at the bound port — or the request
+    reached a loopback socket under another name, which is how a DNS
+    rebinding page reads a local API through its own hostname. Checked
+    beside the Origin gate because a plain GET carries no Origin."""
+    host = req.headers.get("Host")
+    if host is None or port is None:
+        return False
+    try:
+        parts = urllib.parse.urlsplit(f"//{host}")
+        host_port = parts.port
+    except ValueError:
+        return False
+    if parts.hostname not in _ALLOWED_ORIGIN_HOSTS:
+        return False
+    return (80 if host_port is None else host_port) == port
+
+
 def origin_allowed(req: web.Request, port: int | None) -> bool:
     """A missing Origin is allowed (the CLI's urllib sends none); a
     present one must be this server's own origin: ``http``, a loopback

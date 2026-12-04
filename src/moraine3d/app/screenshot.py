@@ -287,9 +287,17 @@ class Screenshots:
                 "screenshot_failed", f"viewer could not render: {data['error']}"
             ), 502)
         png_b64 = data.get("png", "")
+        if not isinstance(png_b64, str):
+            return wire.refusal(
+                MoraineError("bad_screenshot", "viewer sent invalid png data"), 502
+            )
         try:
-            base64.b64decode(png_b64, validate=True)
+            raw = base64.b64decode(png_b64, validate=True)
         except (binascii.Error, ValueError):
+            return wire.refusal(
+                MoraineError("bad_screenshot", "viewer sent invalid png data"), 502
+            )
+        if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
             return wire.refusal(
                 MoraineError("bad_screenshot", "viewer sent invalid png data"), 502
             )

@@ -320,4 +320,163 @@ def test_export_tool_mirrors_the_recompute_flag():
     from moraine3d.app.mcp import _tool_export
 
     assert "--recompute" not in _tool_export({"project": "p"})
-    assert _tool_export({"project": "p", "recompute": True})[-1] == "--recompute"
+    assert "--recompute" in _tool_export({"project": "p", "recompute": True})
+
+
+def test_write_destinations_are_confined(tmp_path, monkeypatch):
+    """DESIGN 8.4: on the MCP surface a tool call is the client's only
+    file write, so 'out' may land only inside the working directory or
+    the named project, and a screenshot only as a PNG; an escape is the
+    caller's protocol mistake, refused before any command runs."""
+    monkeypatch.chdir(tmp_path)
+    from moraine3d.app.mcp import _tool_export, _tool_screenshot
+
+    assert "exports" in _tool_export({"project": "p", "out": "exports"})
+    assert _tool_screenshot({"out": "shot.png"})[-2:] == ["-o", "shot.png"]
+    for build, args in (
+        (_tool_export, {"project": "p", "out": "../../escape"}),
+        (_tool_export, {"project": "p", "out": str(tmp_path.parent / "x")}),
+        (_tool_screenshot, {"out": "../escape.png"}),
+        (_tool_screenshot, {"out": str(tmp_path.parent / "x.png")}),
+        (_tool_screenshot, {"out": "shot.gif"}),
+        (_tool_screenshot, {"out": "shot\x00.png"}),
+    ):
+        with pytest.raises(ValueError):
+            build(args)
+    # Through the protocol, the refusal is -32602, never a run.
+    reply = SERVER.handle(_req(9, "tools/call", name="screenshot",
+                               arguments={"out": "../escape.png"}))
+    assert reply["error"]["code"] == -32602
+
+
+def test_write_destinations_follow_the_named_project(tmp_path, monkeypatch):
+    """DESIGN 8.4: 'out' may land inside the named project however the
+    project is named — by directory, by recipe file, or outside the
+    working directory — and a relative export 'out' is read from the
+    project, where the command it builds writes it."""
+    work = tmp_path / "work"
+    work.mkdir()
+    monkeypatch.chdir(work)
+    from moraine3d.app.mcp import _tool_export, _tool_screenshot
+
+    # A project named by its recipe file anchors at the project root.
+    (work / "p").mkdir()
+    (work / "p" / "p.star").write_text("", encoding="utf-8")
+    assert "exports" in _tool_export({"project": "p/p.star", "out": "exports"})
+    with pytest.raises(ValueError):
+        _tool_export({"project": "p/p.star", "out": "../../x"})
+
+    # A named project outside the working directory admits its own files.
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    out = str(proj / "shot.png")
+    assert ["-o", out] == _tool_screenshot({"project": str(proj), "out": out})[1:3]
+    with pytest.raises(ValueError):
+        _tool_screenshot({"out": out})
+
+
+def test_a_sweep_export_out_is_checked_at_each_project(tmp_path, monkeypatch):
+    """DESIGN 8.4: the CLI resolves a sweep's relative export 'out'
+    against each member project, so the confinement follows it there —
+    a link inside one project cannot carry the write outside."""
+    from support.links import link_dir
+
+    ws = tmp_path / "ws"
+    (ws / ".moraine").mkdir(parents=True)
+    (ws / "alpha").mkdir()
+    (ws / "alpha" / "alpha.star").write_text("", encoding="utf-8")
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    try:
+        link_dir(elsewhere, ws / "alpha" / "link")
+    except OSError as e:
+        pytest.skip(f"cannot create a directory link here: {e}")
+    monkeypatch.chdir(ws)
+    from moraine3d.app.mcp import _tool_export
+
+    assert "exports" in _tool_export({"project": ".", "out": "exports"})
+    with pytest.raises(ValueError):
+        _tool_export({"project": ".", "out": "link/exports"})
+    # Read from each member, never from the root: one step up from a
+    # member is still the workspace.
+    assert "../exports" in _tool_export({"project": ".", "out": "../exports"})
+
+
+def test_an_export_is_held_where_a_linked_recipe_resolves(tmp_path, monkeypatch):
+    """DESIGN 8.4: the export's directories are the ones the command
+    derives, so a project whose root recipe is a link is held at the
+    project the recipe resolves to, under the default 'out' as under a
+    given one, while the range stays the project as the caller named
+    it."""
+    from pathlib import Path
+
+    work = tmp_path / "work"
+    (work / "p").mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    target = elsewhere / "thing.star"
+    target.write_text("", encoding="utf-8")
+    alias = work / "p" / "alias.star"
+    try:
+        alias.symlink_to(target)
+    except OSError:
+        # No file links here: a plain file that resolves as the link would.
+        alias.write_text("", encoding="utf-8")
+        real = Path.resolve
+        monkeypatch.setattr(
+            Path, "resolve",
+            lambda self, *a, **kw: target if self.name == "alias.star" else real(self, *a, **kw),
+        )
+    monkeypatch.chdir(work)
+    from moraine3d.app.mcp import _tool_export
+
+    for args in ({"project": "p"}, {"project": "p", "out": "exports"},
+                 {"project": "p/alias.star"}):
+        with pytest.raises(ValueError):
+            _tool_export(args)
+    reply = SERVER.handle(_req(12, "tools/call", name="export", arguments={"project": "p"}))
+    assert reply["error"]["code"] == -32602
+    assert list(elsewhere.iterdir()) == [target]
+    # An absolute 'out' inside the range is where the write goes.
+    out = str(work / "out")
+    assert _tool_export({"project": "p", "out": out})[1:3] == ["-o", out]
+
+
+def test_a_project_spelled_like_an_option_stays_the_positional():
+    """DESIGN 8.4: 'out' is the one write a tool call makes, so a
+    project value cannot become an option — least of all -o, which
+    would name a write the confinement never saw."""
+    from moraine3d.app.mcp import _tool_export, _tool_screenshot
+
+    argv = _tool_screenshot({"project": "-oevil.png"})
+    assert argv[-2:] == ["--", "-oevil.png"] and "-o" not in argv[:-1]
+    argv = _tool_export({"project": "-oevil", "recompute": True})
+    assert argv[-2:] == ["--", "-oevil"] and "--recompute" in argv
+    # The parser reads it back as the positional, not as options.
+    args = cli_mod.build_parser().parse_args(argv)
+    assert args.project == "-oevil" and args.out == "exports"
+
+
+def test_an_out_this_python_cannot_resolve_is_the_callers_mistake(tmp_path, monkeypatch):
+    """DESIGN 8.4: an escape is the caller's protocol mistake — an
+    'out' whose resolution trips this Python's link-loop RuntimeError
+    is refused like any other invalid destination, never an internal
+    error."""
+    from pathlib import Path
+
+    monkeypatch.chdir(tmp_path)
+    from moraine3d.app.mcp import _tool_screenshot
+
+    real = Path.resolve
+
+    def looped(self, *a, **kw):
+        if self.name == "loop.png":
+            raise RuntimeError(f"Symlink loop from {self}")
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(Path, "resolve", looped)
+    with pytest.raises(ValueError):
+        _tool_screenshot({"out": "loop.png"})
+    reply = SERVER.handle(_req(11, "tools/call", name="screenshot",
+                               arguments={"out": "loop.png"}))
+    assert reply["error"]["code"] == -32602

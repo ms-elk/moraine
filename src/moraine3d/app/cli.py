@@ -28,8 +28,10 @@ from ..cache import store as cache_mod
 from ..core import asset as asset_mod
 from ..core import sources as sources_mod
 from ..core import workspace as workspace_mod
+from ..core.paths import is_redirect
 from ..errors import MoraineError
 from . import client
+from . import export_paths
 from . import reference
 from . import session
 from .channel import DEFAULT_PORT, VIEWS
@@ -668,30 +670,6 @@ def _build_diff(result, base: str) -> dict:
     return diff_mod.report(diffs, shown, base or "disk")
 
 
-def _export_out_dir(out: str, project_dir: Path) -> Path:
-    """Where an export of this project lands (DESIGN 6). A relative -o
-    anchors to the project, not the shell cwd: an export is a project
-    artifact, so the guide's `-o exports/` idiom lands inside the
-    project from any invocation directory. screenshot -o stays
-    cwd-relative by design - a screenshot is a session artifact."""
-    out_dir = Path(out)
-    if not out_dir.is_absolute():
-        # Windows drive-relative ('D:exports') and rooted ('\\exports')
-        # spellings are not absolute, yet joining would discard the
-        # project anchor - refuse rather than write somewhere silent.
-        if out_dir.drive or out_dir.root:
-            raise MoraineError(
-                "bad_out_dir",
-                f"-o '{out}' is drive-relative or rooted; pass a "
-                "plain relative path (resolved against the project) or "
-                "a fully absolute path",
-            )
-        # Joined and left as given: the filesystem reads the path when
-        # the export writes, so one it refuses is refused.
-        out_dir = project_dir / out_dir
-    return out_dir
-
-
 def _export_file_key(out_dir: Path, stem: str) -> str:
     """The file an export replaces, as a volume that folds names would
     name it (DESIGN 6): the directory with its links resolved, the file
@@ -714,7 +692,7 @@ def _export_report(asset_path: Path, args) -> tuple[dict, bool]:
     opened = _open(asset_path)
     sc = opened.asset
     project_dir = asset_mod.project_root(asset_path)
-    out_dir = _export_out_dir(args.out, project_dir)
+    out_dir = export_paths.out_dir(args.out, project_dir)
     # A sub-asset sharing its stem with the project's root asset would
     # write the root's <stem>.glb + manifest pair - a silent overwrite,
     # since every out dir is shared per project. The two names are
@@ -765,7 +743,7 @@ def _refuse_shared_export_paths(ws: workspace_mod.Workspace, out: str) -> None:
     for name in ws.projects:
         try:
             asset = ws.resolve_asset(name)
-            out_dir = _export_out_dir(out, asset_mod.project_root(asset))
+            out_dir = export_paths.out_dir(out, asset_mod.project_root(asset))
             # The export names its files after the recipe the build
             # read, which for a linked recipe is the link's target.
             stem = asset.resolve().stem
@@ -980,6 +958,12 @@ def _cmd_screenshot(args) -> int:
             f"restart 'moraine serve'",
         )
     out = Path(args.out)
+    if is_redirect(out):
+        # A link would carry the write into whatever tree it names.
+        raise MoraineError(
+            "write_refused",
+            f"'{out}' is a symlink or junction; pass -o a regular file path",
+        )
     try:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(png)
@@ -1010,7 +994,11 @@ def _cmd_screenshot(args) -> int:
 def _sync_file(dest: Path, src: bytes) -> str:
     """Factory-owned file sync (the guide): overwritten to the
     installed version when they differ, reported as
-    created/updated/current, never merged (DESIGN 4.2)."""
+    created/updated/current, never merged (DESIGN 4.2). A link in the
+    write path is refused: the workspace's content must not be able to
+    redirect a factory write outside the tree."""
+    _refuse_redirect(dest)
+    _refuse_redirect(dest.parent)
     if not dest.exists():
         state = "created"
     elif dest.read_bytes() != src:
@@ -1020,6 +1008,15 @@ def _sync_file(dest: Path, src: bytes) -> str:
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(src)
     return state
+
+
+def _refuse_redirect(path: Path) -> None:
+    if is_redirect(path):
+        raise MoraineError(
+            "init_refused",
+            f"'{path}' is a symlink or junction; init writes only regular "
+            f"files - remove the link and re-run",
+        )
 
 
 def _cmd_init(args) -> int:
@@ -1062,6 +1059,8 @@ def _cmd_init(args) -> int:
             if dest.exists():
                 skipped.append(entry.name)
                 continue
+            # A broken link does not exist() yet still redirects the write.
+            _refuse_redirect(dest)
             dest.write_bytes(entry.read_bytes())
             created.append(entry.name)
         guide_state = _sync_file(
@@ -1377,7 +1376,7 @@ def build_parser() -> argparse.ArgumentParser:
     # the unknown_profile error is its single source of truth.
     p.add_argument("--profile", default="gltf",
                    help="export profile (default: gltf)")
-    p.add_argument("-o", "--out", default="exports",
+    p.add_argument("-o", "--out", default=export_paths.OUT_DEFAULT,
                    help="output directory; a relative path resolves "
                         "against the project (default: exports)")
     p.add_argument("--bake-instances", action="store_true",

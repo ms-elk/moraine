@@ -115,6 +115,21 @@ def test_the_stamp_signs_the_vocabulary(monkeypatch):
     assert build_version() == before
 
 
+def test_the_stamp_signs_the_execution_budget(monkeypatch):
+    """DESIGN 4.8: the execution budget is part of what a recipe may
+    mean, so a changed budget moves `build_version` like a changed
+    builtin does."""
+    before = build_version()
+    try:
+        with monkeypatch.context() as patched:
+            patched.setattr(dialect, "BUDGET_POLLS", dialect.BUDGET_POLLS + 1)
+            build_version.cache_clear()
+            assert build_version() != before
+    finally:
+        build_version.cache_clear()
+    assert build_version() == before
+
+
 def test_math_is_correctly_rounded(tmp_path):
     """DESIGN 4.4: the transcendental `math` builtins are computed
     beyond the double and rounded once to the nearest double, so no

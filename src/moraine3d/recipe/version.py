@@ -30,6 +30,7 @@ def build_version() -> str:
     signed = "\n".join([
         prelude.source(),
         f"call_depth={dialect.CALL_DEPTH_CAP}",
+        f"budget_polls={dialect.BUDGET_POLLS}",
         "ir=" + ",".join(asset_mod.ROOT_KEY_ORDER),
     ])
     signature = hashlib.sha256(signed.encode("utf-8")).hexdigest()[:8]

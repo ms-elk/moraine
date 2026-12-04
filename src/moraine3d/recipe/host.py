@@ -40,13 +40,17 @@ def _same(a, b) -> bool:
 
 class Handle:
     """What an operator call returns: the node, to the recipe an opaque
-    value it can pass on and nothing else."""
+    value it can pass on and nothing else. It prints as the node's id,
+    so a ``fail()`` message that names one reads as the recipe does."""
 
     __slots__ = ("id", "named")
 
     def __init__(self, id: str, named: bool):
         self.id = id
         self.named = named
+
+    def __repr__(self) -> str:
+        return f"node({self.id!r})"
 
 
 class KnobValue:

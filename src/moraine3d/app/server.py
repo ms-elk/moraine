@@ -370,8 +370,13 @@ class MoraineServer:
         if raw is None:
             return None
         root = Path(urllib.parse.unquote(raw))
-        if root.resolve() == self.watch_root:
-            return None
+        try:
+            if root.resolve() == self.watch_root:
+                return None
+        except (ValueError, OSError):
+            # A header the filesystem cannot even spell (an embedded
+            # NUL) is a wrong root, not a server error.
+            pass
         err = MoraineError(
             "wrong_workspace",
             f"the server on port {self.port} serves '{self.watch_root}', "
@@ -1517,7 +1522,9 @@ class MoraineServer:
                     continue
                 try:
                     data = json.loads(msg.data)
-                except json.JSONDecodeError:
+                except (json.JSONDecodeError, RecursionError):
+                    # RecursionError: nesting past the parser's depth
+                    # must not take the socket down with it.
                     continue
                 if not isinstance(data, dict):
                     continue  # valid JSON, not a message: never take the socket down
@@ -1665,7 +1672,22 @@ class MoraineServer:
         wire.log("viewer", state="opened" if opened else "unavailable")
 
     def build_app(self) -> web.Application:
-        app = web.Application()
+        @web.middleware
+        async def host_gate(req: web.Request, handler):
+            # Every route, the static ones included: a page that
+            # reaches this loopback socket under its own hostname (DNS
+            # rebinding) is same-origin to itself, so the Origin gate
+            # alone would let it read GETs.
+            if not wire.host_allowed(req, self.port):
+                return wire.refusal(MoraineError(
+                    "forbidden",
+                    f"request for host '{req.headers.get('Host', '')}' "
+                    f"refused; this server answers only "
+                    f"http://127.0.0.1:{self.port}",
+                ), 403)
+            return await handler(req)
+
+        app = web.Application(middlewares=[host_gate])
         app.router.add_get("/", self.index)
         app.router.add_get("/ws", self.ws_handler)
         app.router.add_post("/api/screenshot", self.shots.handle)

@@ -482,3 +482,12 @@ mo.output("a", {BOX})
     assert [asset_mod.param_kind(p["value"]) for p in doc["params"]] == [
         "number", "vector", "boolean", "text",
     ]
+
+
+def test_a_load_path_carries_no_nul(tmp_path):
+    """DESIGN 4.8: the load grammar refuses a path the filesystem cannot
+    spell (an embedded NUL) like any other way out of the project, never
+    as an internal error."""
+    err = refusal(tmp_path, 'load("lib/pa\x00rts.star", "x")\n')
+    assert err.code == "load_refused"
+    assert "project-relative" in err.message

@@ -32,6 +32,7 @@ from pathlib import Path
 
 from .. import dist_version, ops
 from ..core.atomic import ReplaceError, atomic_replace
+from ..core.paths import is_redirect
 from ..core.glb import build_glb, decompose_trs
 from ..core.mesh import Image, Instances, Value, proto_of
 from ..core.asset import Asset
@@ -246,6 +247,17 @@ def _write_pair(
     return the two paths with the per-output record."""
     stem = sc.path.stem if sc.path is not None else "asset"
     out = Path(out_dir)
+    if is_redirect(out):
+        # A linked export directory would carry the pair into whatever
+        # tree it names — a link planted in a cloned workspace included.
+        # Named as given, never resolved: the fix is at the link itself.
+        shown = str(out.relative_to(Path.cwd())) if out.is_relative_to(Path.cwd()) else str(out)
+        raise MoraineError(
+            "export_refused",
+            f"export directory '{shown}' is a symlink or "
+            f"junction; export writes only into real directories - "
+            f"replace the link, or pass -o <another directory>",
+        )
     try:
         out.mkdir(parents=True, exist_ok=True)
     except OSError as e:

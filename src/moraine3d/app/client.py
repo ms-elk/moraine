@@ -18,6 +18,12 @@ from pathlib import Path
 from ..errors import MoraineError
 from .channel import ROOT_HEADER
 
+# The channel speaks to 127.0.0.1 only, never through a proxy: urllib's
+# default opener honors HTTP_PROXY and would route loopback through it,
+# where a proxy that drops the request reads as no_server and one that
+# answers could speak for the server.
+_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 
 def check_port(port: int) -> None:
     if not 1 <= port <= 65535:
@@ -63,7 +69,7 @@ def server_request(
         f"{port} and retry"
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _OPENER.open(req, timeout=timeout) as resp:
             return resp.read()
     except urllib.error.HTTPError as e:
         payload = e.read().decode("utf-8", "replace")

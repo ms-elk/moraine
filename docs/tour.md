@@ -51,8 +51,8 @@ changes only when you say so.
 
 ## 3. Look at it
 
-When the agent starts work, the viewer opens in your browser. If it
-does not, ask the agent for the viewer's URL. It shows the project
+When the agent starts work, the viewer opens in your browser.[^local]
+If it does not, ask the agent for the viewer's URL. It shows the project
 as it is now and follows every edit the agent makes. The verify
 rounds panel at the top left lists the rounds and, while the newest
 one fails, names the checks that failed. A value the agent left in
@@ -97,3 +97,7 @@ See how a railway station kit grows round by round through
 building, refining, and extending. The
 [sample workspace](https://github.com/ms-elk/moraine-sample-workspace)
 holds the requests, recipes, and journals behind each decision.
+
+[^local]: The viewer is served from your own machine only
+    (`127.0.0.1`) and has no authentication: the server trusts every
+    local process, by design.

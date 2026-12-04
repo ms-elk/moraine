@@ -1369,8 +1369,10 @@ a rule laid over a general language:
   language has no I/O and no import. `load()` is the one way to
   another file, and the build decides what it reaches.
 - *Terminating.* A build finishes. There is no `while`, and a `for`
-  iterates a finite sequence. The build adds the one bound the
-  language leaves to it, a cap on call depth.
+  iterates a finite sequence. The build adds the two bounds the
+  language leaves to it: a cap on call depth, and an execution budget
+  over the whole run, counted in interpreter steps so a recipe passes
+  or fails alike on every machine.
 
 In Python each of these is a rule the agent is asked to keep and a
 lint and a sandbox are asked to catch. Here a recipe that breaks one
@@ -2556,7 +2558,10 @@ resolved path (the author pointed there). `screenshot` reports a
 workspace-relative asset path, never an absolute one, since reports
 get quoted into committed journals. `screenshot -o` stays
 cwd-relative: a screenshot is a session artifact, not project
-content.
+content. An export directory or a screenshot `-o` target that is
+itself a symlink or junction is refused, so a link planted in a
+workspace cannot carry the write elsewhere. Links on the way to it
+stay the filesystem's to read.
 
 **`init`** targets the workspace root — `AGENTS.md` created once, the
 guide re-synced (§4.2) — and runs the journal retirement
@@ -2568,7 +2573,8 @@ per limit: `key`, `entries`, `journals`, `versions`), `journals`
 `dangling`, `skipped`). An unreadable journal degrades to a stderr
 line and a `skipped` count, never a failed scaffold. The scaffold
 itself reports `initialized`, the files `created` and `skipped`, and
-the `guide` state.
+the `guide` state. A destination that is a symlink or junction,
+`.moraine/` included, is refused as an export directory is.
 
 **`build`** writes the IR of the target and its reference closure
 under each project's `build/` and reports `build_version` (§4.4),
@@ -3549,7 +3555,11 @@ reaches the filesystem). `Origin` checking compares scheme, host, and
 port with the server's own, so a page on another loopback port is
 another program's and is refused like a foreign host. A request without
 `Origin` is a non-browser client (the CLI, tools). The same gate guards
-the screenshot, status, and pins endpoints.
+the screenshot, status, and pins endpoints. That gate alone would
+admit a DNS-rebinding page, which reaches the socket under its own
+hostname and whose same-origin reads carry no `Origin`. So every
+route also refuses a request whose `Host` is not a loopback host at
+the bound port.
 
 **Known client roster (design targets):** the three.js viewer
 (shipped) and **alpine**, the author's CPU path tracer, as an offline
@@ -3734,11 +3744,17 @@ and its result is the compact JSON the command prints, relayed as
 text. So there is one contract and one report shape whichever surface
 drove it (§6). A command that ran and failed answers with its own
 error object under `isError`. Only the caller's protocol mistakes (an
-unknown tool or argument) are JSON-RPC errors. `screenshot` writes
-the PNG as the command does and adds it as image content, the one
-place the two surfaces differ, since a file-access-less client has no
-other way to see the render. Every tool call appends the command's
-session-log event marked `via: "mcp"` (§6). The contract's carrier
+unknown tool or argument) are JSON-RPC errors. The two surfaces
+differ at the tools that write, and nowhere else. `screenshot` writes
+the PNG as the command does and adds it as image content, since a
+file-access-less client has no other way to see the render. And a
+tool call is no write to an arbitrary path: every directory an
+`export` writes into, the default one included, and a `screenshot`'s
+`out` must lie inside the working directory or the project as the
+caller named it, the `out` ending `.png`. One that does not is the
+caller's mistake too, refused before the command runs. Every tool
+call appends the command's session-log event marked `via: "mcp"`
+(§6). The contract's carrier
 inside a workspace is `moraine mcp --help`, not the authoring guide,
 which says nothing about MCP (the equivalence guards no silent
 violation and shapes no plan). The process's stdout is the transport,
