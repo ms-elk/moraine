@@ -599,7 +599,7 @@ def validate_outputs(
     authorship.
     ``budgets`` are the asset's root budgets (DESIGN 9.1): reported under
     ``budgets`` and gating like asserts; absent = not checked.
-    ``origins`` (``Evaluation.material_origins()``) says per output
+    ``origins`` (``walks.material_origins``) says per output
     which asset_ref nodes its material identity arrives through — the
     uniqueness fix routing (None = no routing). ``ref_embeds``
     (``Evaluation.embedded_via_refs()``) extends the guard's cede with

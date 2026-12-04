@@ -6,7 +6,7 @@ import numpy as np
 
 from moraine3d.core import asset as asset_mod
 from moraine3d.core.mesh import Material
-from moraine3d.engine import evaluator
+from moraine3d.engine import walks
 from moraine3d.engine.evaluator import OpContext
 from moraine3d.ops import array, box, grid, scatter, transform, unwrap
 from moraine3d.verify.validate import (
@@ -563,7 +563,7 @@ def test_validate_warns_flat_shading_boolean_to_material(tmp_path, monkeypatch):
     sc = _shading_asset([], "u1")
     ev = Evaluation(sc)
     ev.records()
-    warnings = ev.shading_warnings()
+    warnings = walks.shading_warnings(ev)
     assert len(warnings) == 1
     w = warnings[0]
     assert w["warning"] == "flat_shading"
@@ -579,7 +579,7 @@ def test_no_flat_shading_warn_with_smooth_normals_between(tmp_path, monkeypatch)
     sc = _shading_asset([sn], "sn1")
     ev = Evaluation(sc)
     ev.records()
-    assert ev.shading_warnings() == []
+    assert walks.shading_warnings(ev) == []
 
 
 def test_flat_shading_warn_never_gates_ok(tmp_path, monkeypatch):
@@ -592,7 +592,7 @@ def test_flat_shading_warn_never_gates_ok(tmp_path, monkeypatch):
     # Ground contact is irrelevant here: not_sunk waived for the output.
     report = validate_outputs(
         values, checks_policy={"main": {"not_sunk": False}},
-        warnings=ev.shading_warnings(),
+        warnings=walks.shading_warnings(ev),
     )
     assert report["warnings"] and report["ok"] is True
 
@@ -647,7 +647,7 @@ def test_flat_shading_warn_crosses_asset_ref(tmp_path, monkeypatch):
     )
     ev = Evaluation(asset_mod.load(proj / "root.mora"))
     ev.records()
-    warnings = ev.shading_warnings()
+    warnings = walks.shading_warnings(ev)
     assert len(warnings) == 1
     assert warnings[0]["node"] == "m1"
     assert warnings[0]["booleans"] == ["subassets/kit.mora:u1"]
@@ -659,7 +659,7 @@ def test_no_flat_shading_warn_for_reference_only_inputs(tmp_path, monkeypatch):
     boolean target must not be blamed for the prototype's shading. The
     curvature gate is forced open so the walk alone decides."""
     monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setattr(evaluator.Evaluation, "_curved", lambda self, key: True)
+    monkeypatch.setattr(walks, "_curved", lambda self, key: True)
     sc = asset_mod.loads(
         json.dumps(
             {
@@ -693,7 +693,7 @@ def test_no_flat_shading_warn_for_reference_only_inputs(tmp_path, monkeypatch):
     )
     ev = Evaluation(sc)
     ev.records()
-    assert ev.shading_warnings() == []
+    assert walks.shading_warnings(ev) == []
 
 
 def test_no_flat_shading_warn_through_bevel(tmp_path, monkeypatch):
@@ -705,11 +705,11 @@ def test_no_flat_shading_warn_through_bevel(tmp_path, monkeypatch):
     sn = {"id": "bv1", "op": "bevel", "inputs": ["u1"], "params": {"width": 0.02}}
     # Planar input (bevel is convex-only); the gate is forced open so the
     # SHADING_POLICY stop, not the curvature test, is what silences it.
-    monkeypatch.setattr(evaluator.Evaluation, "_curved", lambda self, key: True)
+    monkeypatch.setattr(walks, "_curved", lambda self, key: True)
     sc = _shading_asset([sn], "bv1", source="box")
     ev = Evaluation(sc)
     ev.records()
-    assert ev.shading_warnings() == []
+    assert walks.shading_warnings(ev) == []
 
 
 # -- finite coverage beyond vertices ------------------------------------------
@@ -939,11 +939,11 @@ def test_flat_shading_gated_on_curved_surface(tmp_path, monkeypatch):
     sc = _shading_asset([], "u1", source="box")
     ev = Evaluation(sc)
     ev.records()
-    assert ev.shading_warnings() == []
+    assert walks.shading_warnings(ev) == []
     sc = _shading_asset([], "u1")
     ev = Evaluation(sc)
     ev.records()
-    (w,) = ev.shading_warnings()
+    (w,) = walks.shading_warnings(ev)
     assert w["booleans"] == ["u1"] and "curved" in w["note"]
     assert not smooth_normals.would_smooth(box.evaluate([], {}, None))
     assert smooth_normals.would_smooth(cylinder.evaluate([], {}, None))

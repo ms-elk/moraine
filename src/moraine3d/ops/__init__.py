@@ -45,7 +45,7 @@ Each operator module exposes:
   shading flows to the output, or ``"replaced"`` when the output's
   shading is independent of the input's (smooth_normals rebuilds it,
   boolean/bevel emit flat-shaded regardless of input). Consumed by the
-  flat_shading graph walk (evaluator.shading_warnings), which stops at
+  flat_shading graph walk (walks.shading_warnings), which stops at
   replaced-shading ops — new ops join by declaration, not walker edits.
 - ``FLAT_SHADING_SOURCE`` (optional, default False): True when the
   flat_shading warning should name this op's own flat output as its
@@ -69,12 +69,12 @@ Each operator module exposes:
   reference path (the module supplies ref_params / resolve_ref /
   override_token / rename_materials), graph walks follow the reference
   alias there, and the material-origin walk
-  (Evaluation.material_origins) treats it as a file boundary.
+  (walks.material_origins) treats it as a file boundary.
 - ``authors_material(params) -> bool`` (optional module function; absent
   = never): True when the node binds a material identity the enclosing
   asset owns — ``material`` always, ``asset_ref`` when it carries a
   ``material_rename``. A predicate, not a constant, because the answer
-  can depend on params. Consumed by Evaluation.material_origins (DESIGN 9.1).
+  can depend on params. Consumed by walks.material_origins (DESIGN 9.1).
 - ``SEED_PARAMS`` (optional): frozenset of params that select an
   unordered stochastic stream (the ones validated by ``common.seed``).
   A public knob bound to one classifies as the ``seed`` interaction

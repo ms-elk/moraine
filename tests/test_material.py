@@ -8,6 +8,7 @@ import pytest
 
 from moraine3d.core import asset as asset_mod
 from moraine3d.core.mesh import Image, Instances
+from moraine3d.engine import walks
 from moraine3d.errors import OpError
 from moraine3d.ops import box, material, noise_texture
 from support.engine import Evaluation
@@ -139,7 +140,7 @@ def test_material_dropped_by_boolean_warns(tmp_path, monkeypatch):
     ev = Evaluation(asset_mod.loads(_ASSET_DROP))
     recs = ev.records()
     assert recs["main"].value().material is None
-    warns = [w for w in ev.attribute_drop_warnings() if w["warning"] == "material_dropped"]
+    warns = [w for w in walks.attribute_drop_warnings(ev) if w["warning"] == "material_dropped"]
     assert len(warns) == 1
     assert warns[0]["node"] == "bo"
     assert warns[0]["materials"] == ["steel"]

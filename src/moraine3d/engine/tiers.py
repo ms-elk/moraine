@@ -35,7 +35,7 @@ def reference_material_names(results: dict, origins: dict) -> frozenset[str]:
     """Material names that arrive in the root asset through un-renamed
     references, read off one evaluation: ``results`` per
     ``Evaluation.results()`` and ``origins`` per
-    ``Evaluation.material_origins()``. An output whose material arrives
+    ``walks.material_origins``. An output whose material arrives
     through references (non-empty ``refs``) ships the name its stats
     carry; an output this asset authors contributes nothing, its name
     being in the authored set already."""

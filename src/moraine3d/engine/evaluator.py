@@ -59,7 +59,7 @@ from pathlib import Path
 
 from .. import ops
 from ..cache import records
-from ..cache.records import Record, stats_attributes
+from ..cache.records import Record
 from ..core import params as params_mod
 from ..core import asserts as asserts_vocab
 from ..core import asset as asset_mod
@@ -67,7 +67,6 @@ from ..core.mesh import Image, Mesh, Value, no_copies, proto_of
 from ..core.asset import Node, Asset
 from ..core.sites import where
 from ..errors import MoraineError, OpError, AssetError
-from ..ops import smooth_normals
 
 
 @dataclass
@@ -187,6 +186,17 @@ def evaluate_op_value(op, inputs: list[Value], params: dict, node_id: str) -> Va
     return value
 
 
+def _carried_refs(node: Node) -> list[str]:
+    """The inputs of ``node`` whose surface its value carries
+    (``CARRIED_INPUTS``; every input where the op declares none)."""
+    op = ops.get(node.op)
+    carried = getattr(op, "CARRIED_INPUTS", None)
+    if carried is None:
+        return list(node.inputs)
+    return [node.inputs[i] for i in carried if i < len(node.inputs)]
+
+
+
 class Evaluation:
     """One evaluation pass over a root asset and its reference DAG (4.6).
 
@@ -243,11 +253,8 @@ class Evaluation:
         # (asset path | None, override token, node id)
         self._records: dict[tuple, Record] = {}
         # asset_ref record key -> the referenced output's record key, so
-        # graph walks (shading_warnings) can cross reference boundaries.
-        self._ref_aliases: dict[tuple, tuple] = {}
-        # record key -> whether its flat-shaded value has curved surface
-        # (the flat_shading gate; one mesh load per boolean, not per walk).
-        self._curved_memo: dict[tuple, bool] = {}
+        # graph walks (walks.shading_warnings) can cross reference boundaries.
+        self.ref_aliases: dict[tuple, tuple] = {}
         self._empty_memo: dict[tuple[Path, str], list[str]] = {}
         # (resolved path, override token) -> the landed overrides, for
         # ref_asserts report stamping (token alone is not human-readable).
@@ -278,7 +285,7 @@ class Evaluation:
         else:
             pool = [
                 sc for sc in self._assets.values()
-                if sc.path is not None and self._rel(sc.path) == asset
+                if sc.path is not None and self.rel(sc.path) == asset
             ]
         for sc in pool:
             node = sc.nodes.get(node_id) if isinstance(node_id, str) else None
@@ -286,7 +293,7 @@ class Evaluation:
                 return where(node)
         return {}
 
-    def _sited(self, rows: list[dict]) -> list[dict]:
+    def sited(self, rows: list[dict]) -> list[dict]:
         """``rows`` with each row that names a node carrying its site,
         so a report never makes its reader search the recipe for it."""
         for row in rows:
@@ -401,7 +408,7 @@ class Evaluation:
             key=lambda e: e["ms"], reverse=True,
         )[:5]
         if slowest:
-            out["slowest"] = self._sited([
+            out["slowest"] = self.sited([
                 {
                     "node": e["node"], "op": e["op"], "ms": round(e["ms"], 1),
                     **({"asset": e["asset"]} if "asset" in e else {}),
@@ -418,306 +425,20 @@ class Evaluation:
         """
         used: set[str] = set()
         for path, token, node_id in self._records:
-            sc = self._instance(path, token)
+            sc = self.instance(path, token)
             if sc is not None:
                 used.add(sc.nodes[node_id].op)
         return {name: ops.get(name).OP_IMPL_VERSION for name in sorted(used)}
 
-    # -- advisory warnings (DESIGN 4.1) --
-    #
-    # Root-asset nodes only: a warning names an edit site, and a node
-    # inside a referenced asset is one the consumer cannot edit — the
-    # producer's own validate reports it. The walks still cross
-    # references where the root's surface arrives through one.
+    def record_at(self, key: tuple) -> Record | None:
+        """The record evaluated at ``key`` — (asset path, override token,
+        node id) — or None where this pass did not evaluate it."""
+        return self._records.get(key)
 
-    def _root_record(self, node_id: str):
-        return self._records.get((self.root.path, "", node_id))
-
-    def _carried_refs(self, node: Node) -> list[str]:
-        op = ops.get(node.op)
-        carried = getattr(op, "CARRIED_INPUTS", None)
-        if carried is None:
-            return list(node.inputs)
-        return [node.inputs[i] for i in carried if i < len(node.inputs)]
-
-    def _downstream_maps(self) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-        """Root-asset carried adjacency (input -> evaluated consumers) and
-        output node -> output names — built once per warning pass."""
-        down: dict[str, list[str]] = {}
-        for nid, node in self.root.nodes.items():
-            if self._root_record(nid) is None:
-                continue
-            for ref in self._carried_refs(node):
-                down.setdefault(ref, []).append(nid)
-        by_node: dict[str, list[str]] = {}
-        for name, nid in self.root.outputs.items():
-            by_node.setdefault(nid, []).append(name)
-        return down, by_node
-
-    @staticmethod
-    def _reached_outputs(node_id: str, down: dict, by_node: dict) -> list[str]:
-        """Root output names whose surface the node's value flows into
-        (downstream along carried inputs); empty for a value that only
-        anchors, targets, or cuts and never itself ships."""
-        reached: list[str] = []
-        seen: set[str] = set()
-        stack = [node_id]
-        while stack:
-            nid = stack.pop()
-            if nid in seen:
-                continue
-            seen.add(nid)
-            reached.extend(by_node.get(nid, []))
-            stack.extend(down.get(nid, []))
-        return sorted(reached)
-
-    def attribute_drop_warnings(self) -> list[dict]:
-        """Advisory findings: root-asset nodes whose op drops attribute
-        slots, face groups, or a bound material present on an input
-        (``ATTRIBUTE_POLICY`` / ``MATERIAL_POLICY`` contracts — never
-        silent, DESIGN P6), restricted to losses that reach an output:
-        the dropped slot, group, or material is still absent at some
-        root output the node's value flows into. A loss re-authored
-        downstream (``unwrap`` after the boolean, the material re-bound
-        as the part's last node) never ships, and a value that only cuts
-        or anchors reaches no output — neither is reported. Only
-        meaningful after ``records()``/``results()``.
-        """
-        warnings: list[dict] = []
-        down, by_node = self._downstream_maps()
-        for node_id, node in self.root.nodes.items():
-            if self._root_record(node_id) is None:
-                continue
-            op = ops.get(node.op)
-            attr_drops = getattr(op, "ATTRIBUTE_POLICY", "preserved") == "dropped"
-            mat_drops = _material_policy(op) == "dropped"
-            if not attr_drops and not mat_drops:
-                continue
-            dropped: set[str] = set()
-            materials: set[str] = set()
-            groups: set[str] = set()
-            for ref in node.inputs:
-                up = self._root_record(ref)
-                if up is None:
-                    continue
-                if attr_drops:
-                    dropped.update(stats_attributes(up.stats))
-                    groups.update(up.stats.get("groups", {}))
-                if mat_drops and "material" in up.stats:
-                    materials.add(up.stats["material"])
-            if not (dropped or groups or materials):
-                continue
-            reached = self._reached_outputs(node_id, down, by_node)
-            if not reached:
-                continue
-            at_output = {
-                name: self._root_record(self.root.outputs[name]).stats for name in reached
-            }
-            # An output without copies is absent (DESIGN 4.1): nothing
-            # of it ships, so no loss reaches it.
-            at_output = {n: st for n, st in at_output.items() if not no_copies(st)}
-            if not at_output:
-                continue
-            lost_attrs = sorted(
-                s for s in dropped
-                if any(s not in stats_attributes(st) for st in at_output.values())
-            )
-            lost_groups = sorted(
-                g for g in groups
-                if any(g not in st.get("groups", {}) for st in at_output.values())
-            )
-            bare = sorted(name for name, st in at_output.items() if "material" not in st)
-            if lost_attrs:
-                outs = sorted(
-                    name for name, st in at_output.items()
-                    if any(s not in stats_attributes(st) for s in lost_attrs)
-                )
-                warnings.append(
-                    {
-                        "warning": "attributes_dropped",
-                        "node": node_id,
-                        "op": node.op,
-                        "dropped": lost_attrs,
-                        "outputs": outs,
-                        "note": f"{node.op} rebuilds topology and drops these input "
-                        f"slots (semantics contract), and nothing downstream "
-                        f"re-authors them before the outputs named; unwrap after "
-                        f"{node.op} if they are needed",
-                    }
-                )
-            if lost_groups:
-                outs = sorted(
-                    name for name, st in at_output.items()
-                    if any(g not in st.get("groups", {}) for g in lost_groups)
-                )
-                warnings.append(
-                    {
-                        "warning": "groups_dropped",
-                        "node": node_id,
-                        "op": node.op,
-                        "groups": lost_groups,
-                        "outputs": outs,
-                        "note": f"{node.op} rebuilds topology and drops these face "
-                        f"groups (semantics contract), and the outputs named "
-                        f"ship without them; re-apply tag after {node.op} if a "
-                        f"consumer places against them",
-                    }
-                )
-            if materials and bare:
-                warnings.append(
-                    {
-                        "warning": "material_dropped",
-                        "node": node_id,
-                        "op": node.op,
-                        "materials": sorted(materials),
-                        "outputs": bare,
-                        "note": f"{node.op} rebuilds its result and drops the input "
-                        f"material (semantics contract), and the outputs named "
-                        f"ship with no material; re-apply the material node "
-                        f"after {node.op}",
-                    }
-                )
-        return self._sited(warnings)
-
-    def _curved(self, key: tuple) -> bool:
-        """Whether the flat-shaded value at ``key`` has curved surface to
-        restore (``smooth_normals.would_smooth`` at the default threshold);
-        memoized per record — several materials may reach one boolean."""
-        if key not in self._curved_memo:
-            value = self._records[key].value()
-            mesh = proto_of(value) if not isinstance(value, Image) else None
-            self._curved_memo[key] = mesh is not None and smooth_normals.would_smooth(mesh)
-        return self._curved_memo[key]
-
-    def shading_warnings(self) -> list[dict]:
-        """Advisory findings: a ``boolean`` output with curved surface
-        reaching a root-asset ``material`` node with its flat shading
-        intact — no shading-replacing op in between — so the bound
-        surface loses curved shading. Fires per material node (the edit
-        site is that node's input chain), crosses ``asset_ref``
-        boundaries via the reference aliases (a boolean from another
-        asset is labeled ``asset:id`` — node ids are per-file), follows
-        only surface-carrying inputs (``CARRIED_INPUTS``), and stops at
-        ``SHADING_POLICY: "replaced"`` ops, whose output shading is
-        independent of the input's. Gated on face-normal spread: an
-        all-planar boolean output (a box minus a box) shades identically
-        flat or smooth, so ``smooth_normals`` would change nothing and
-        nothing is reported. Only meaningful after
-        ``records()``/``results()``.
-        """
-        warnings: list[dict] = []
-        path, token = self.root.path, ""
-        for node_id, node in self.root.nodes.items():
-            if node.op != "material" or self._root_record(node_id) is None:
-                continue
-            booleans: set[str] = set()
-            seen_keys: set[tuple] = set()
-            stack = [(path, token, ref) for ref in node.inputs]
-            while stack:
-                cur = stack.pop()
-                if cur in seen_keys or cur not in self._records:
-                    continue
-                seen_keys.add(cur)
-                cpath, ctoken, cid = cur
-                csc = self._instance(cpath, ctoken)
-                if csc is None:
-                    continue
-                cnode = csc.nodes[cid]
-                cop = ops.get(cnode.op)
-                if getattr(cop, "SHADING_POLICY", "preserved") == "replaced":
-                    # A shading-replacing op ends the causal chain:
-                    # nothing upstream reaches the material's surface.
-                    # Whether its own flat output warrants the warning
-                    # is the op's declaration (FLAT_SHADING_SOURCE),
-                    # like every other fact this walk consumes.
-                    if getattr(cop, "FLAT_SHADING_SOURCE", False) and self._curved(cur):
-                        booleans.add(
-                            cid if cpath == path
-                            else f"{self._rel(cpath)}:{cid}"
-                        )
-                    continue
-                if getattr(cop, "IS_REFERENCE", False):
-                    alias = self._ref_aliases.get(cur)
-                    if alias is not None:
-                        stack.append(alias)
-                    continue
-                stack.extend((cpath, ctoken, r) for r in self._carried_refs(cnode))
-            if booleans:
-                warnings.append(
-                    {
-                        "warning": "flat_shading",
-                        "node": node_id,
-                        "op": "material",
-                        "booleans": sorted(booleans),
-                        "note": "a boolean output with curved surface reaches "
-                        "this material without smooth_normals in between; "
-                        "boolean output is flat-shaded - insert smooth_normals "
-                        "after the boolean to restore curved-surface shading",
-                    }
-                )
-        return self._sited(warnings)
-
-    def mate_frames(self) -> list[dict]:
-        """Frame provenance of every evaluated root-asset node whose op
-        declares ``frame_provenance`` (``mate``): one row per node with
-        the origin word per role (``opening`` / ``centroid``, DESIGN
-        5.1). The op's own report of a fact its execution never
-        surfaces — the area-centroid fallback is silent, and the paired
-        ``mated`` shares the frame and passes — carried by ``validate``
-        under ``mates``. Only meaningful after ``records()``/``results()``.
-        """
-        rows: list[dict] = []
-        for node_id, node in self.root.nodes.items():
-            if self._root_record(node_id) is None:
-                continue
-            provenance = getattr(ops.get(node.op), "frame_provenance", None)
-            if provenance is None:
-                continue
-            inputs = [self._root_record(ref).value() for ref in node.inputs]
-            rows.append({"node": node_id, **provenance(inputs, node.params)})
-        return self._sited(rows)
-
-    def material_origins(self) -> dict[str, dict]:
-        """Which references each root output's material arrives through
-        (DESIGN 9.1).
-
-        Per output: ``refs`` — the reference node ids the output's
-        material arrives through when nothing local authors an identity
-        (the fix target for a name collision the consumer cannot
-        otherwise repair: ``material_rename`` on that node); empty when
-        this asset authors the identity (``authors_material`` — a local
-        ``material`` node, or a ``asset_ref`` carrying
-        ``material_rename``: the consumer named it) or the carried
-        closure crosses no reference. The walk follows
-        ``CARRIED_INPUTS`` only (a scatter target or a place anchor
-        base never reaches the output's surface, so neither its
-        material nor its references count — the same rule the shading
-        walk uses) and is op-trait-driven (``IS_REFERENCE`` /
-        ``authors_material``), never module identity. Asset structure
-        only — no values are loaded.
-        """
-        sc = self.root
-        origins: dict[str, dict] = {}
-        for name, root_id in sc.outputs.items():
-            local = False
-            ref_ids: list[str] = []
-            seen: set[str] = set()
-            stack = [root_id]
-            while stack:
-                nid = stack.pop()
-                if nid in seen:
-                    continue
-                seen.add(nid)
-                node = sc.nodes[nid]
-                op = ops.get(node.op)
-                if getattr(op, "IS_REFERENCE", False):
-                    ref_ids.append(nid)
-                authors = getattr(op, "authors_material", None)
-                if authors is not None and authors(node.params):
-                    local = True
-                stack.extend(self._carried_refs(node))
-            origins[name] = {"refs": [] if local else sorted(ref_ids)}
-        return origins
+    def root_record(self, node_id: str) -> Record | None:
+        """The record of a root-asset node, or None where this pass did
+        not evaluate it."""
+        return self.record_at((self.root.path, "", node_id))
 
     def embedded_via_refs(self, asset: Asset | None = None, token: str = "") -> dict:
         """Output coverage of embeds declared inside the assets that
@@ -755,7 +476,7 @@ class Evaluation:
                 node = sc.nodes[nid]
                 op = ops.get(node.op)
                 if getattr(op, "IS_REFERENCE", False):
-                    alias = self._ref_aliases.get((sc.path, token, node.id))
+                    alias = self.ref_aliases.get((sc.path, token, node.id))
                     if alias is not None:
                         target, sub_token, _ = alias
                         traces[name] = (
@@ -774,7 +495,7 @@ class Evaluation:
                     data_placed = True
                 elif placement != "identity":
                     break
-                inputs = self._carried_refs(node)
+                inputs = _carried_refs(node)
                 if len(inputs) != 1:
                     break
                 nid = inputs[0]
@@ -886,7 +607,7 @@ class Evaluation:
             if not pending:
                 break
             for path, token in sorted(
-                pending, key=lambda key: (self._rel(key[0]), key[1])
+                pending, key=lambda key: (self.rel(key[0]), key[1])
             ):
                 sub = self._assets[(path, token)]
                 try:
@@ -900,11 +621,11 @@ class Evaluation:
                     self._site_error(e)
                     raise
         instances = sorted(
-            self._assets.items(), key=lambda kv: (self._rel(kv[0][0]), kv[0][1])
+            self._assets.items(), key=lambda kv: (self.rel(kv[0][0]), kv[0][1])
         )
         for (path, token), sub in instances:
             bundle = {
-                "asset": self._rel(path),
+                "asset": self.rel(path),
                 "asserts": list(sub.asserts or []),
                 "values": values_by_instance[(path, token)],
                 "ref_embeds": self.embedded_via_refs(sub, token),
@@ -928,14 +649,9 @@ class Evaluation:
             bundles.append(bundle)
         return bundles
 
-    # -- internals --
-
     def rel(self, path: Path) -> str:
         """An asset file's report name: project-relative, or
         workspace-relative for a sibling project's file (DESIGN 4.6)."""
-        return self._rel(path)
-
-    def _rel(self, path: Path) -> str:
         name = self._rel_memo.get(path)
         if name is None:
             name = self._rel_memo[path] = self._report_name(path)
@@ -953,10 +669,14 @@ class Evaluation:
                 return path.relative_to(self._proj_root.parent).as_posix()
         return path.name
 
-    def _instance(self, path: Path | None, token: str) -> Asset | None:
+    def instance(self, path: Path | None, token: str) -> Asset | None:
+        """The asset instance loaded at ``path`` under an override
+        identity, the root included; None where none is."""
         if path == self.root.path and token == "":
             return self.root
         return self._assets.get((path, token))
+
+    # -- internals --
 
     def _eval_chain(self, sc: Asset, node_id: str, token: str = "") -> Record:
         """Memo-fill the subgraph upstream-first, without Python recursion.
@@ -1033,7 +753,7 @@ class Evaluation:
             except MoraineError as e:
                 e.detail.setdefault("node", node.id)
                 if sc.path is not None and sc.path != self.root.path:
-                    e.detail.setdefault("asset", self._rel(sc.path))
+                    e.detail.setdefault("asset", self.rel(sc.path))
                 raise
 
         return self._materialize(sc, node, key, compute)
@@ -1072,7 +792,7 @@ class Evaluation:
         value = compute()
         row: dict = {"node": node.id, "op": node.op}
         if sc.path is not None and sc.path != self.root.path:
-            row["asset"] = self._rel(sc.path)
+            row["asset"] = self.rel(sc.path)
         if on_disk is None:
             rec = records.store(key, value)
         else:
@@ -1101,7 +821,7 @@ class Evaluation:
         bad = [r for r in rows if r.get("matched") is False]
         if bad:
             out["mismatched_total"] = len(bad)
-            out["mismatched"] = self._sited([
+            out["mismatched"] = self.sited([
                 {k: r[k] for k in ("node", "op", "asset") if k in r} for r in bad[:5]
             ])
             first = bad[0]
@@ -1124,14 +844,14 @@ class Evaluation:
             self._misses += 1
         entry = {"node": node.id, "op": node.op, "ms": ms, "hit": hit}
         if sc.path is not None and sc.path != self.root.path:
-            entry["asset"] = self._rel(sc.path)
+            entry["asset"] = self.rel(sc.path)
         self._prof.append(entry)
 
     def _ref_site(self, sc: Asset) -> dict:
         """Detail locating a failing ref node's own asset: node ids are
         per-file, so nested references make bare `node` ambiguous."""
         if sc.path is not None and sc.path != self.root.path:
-            return {"asset": self._rel(sc.path)}
+            return {"asset": self.rel(sc.path)}
         return {}
 
     def _decorate_ref_error(
@@ -1197,18 +917,18 @@ class Evaluation:
                 try:
                     opened = asset_mod.load(target)
                     asset_mod.check_stamp(
-                        opened, self._stamp, self._rel(target),
+                        opened, self._stamp, self.rel(target),
                         source=lambda: self._source_of(target),
                     )
                 except MoraineError as e:
                     self._decorate_ref_error(
-                        e, sc, node.id, file=self._rel(target),
+                        e, sc, node.id, file=self.rel(target),
                     )
                     raise
             self._assets[own] = opened
             self._ref_overrides[own] = spec.overrides or {}
         if target in self._stack:
-            chain = [self._rel(p) for p in self._stack] + [self._rel(target)]
+            chain = [self.rel(p) for p in self._stack] + [self.rel(target)]
             raise AssetError(
                 "ref_cycle",
                 f"asset references form a cycle: {' -> '.join(chain)}; "
@@ -1219,12 +939,12 @@ class Evaluation:
         if spec.output not in sub.outputs:
             raise AssetError(
                 "ref_unknown_output",
-                f"asset '{self._rel(target)}' has no output '{spec.output}'; "
+                f"asset '{self.rel(target)}' has no output '{spec.output}'; "
                 f"available: {sorted(sub.outputs)}",
                 node=node.id,
                 **self._ref_site(sc),
             )
-        self._ref_aliases[(sc.path, cur_token, node.id)] = (
+        self.ref_aliases[(sc.path, cur_token, node.id)] = (
             target, token, sub.outputs[spec.output],
         )
         self._stack.append(target)
@@ -1252,7 +972,7 @@ class Evaluation:
                 return op.rename_materials(rec.value(), spec.material_rename)
             except MoraineError as e:
                 self._decorate_ref_error(
-                    e, sc, node.id, ref=self._rel(target), output=spec.output
+                    e, sc, node.id, ref=self.rel(target), output=spec.output
                 )
                 raise
 

@@ -9,6 +9,7 @@ import json
 import pytest
 
 from moraine3d.core import asset as asset_mod
+from moraine3d.engine import walks
 from moraine3d.errors import MoraineError, OpError
 from moraine3d.ops import asset_ref as asset_ref_mod
 from moraine3d.verify.validate import validate_outputs
@@ -282,7 +283,7 @@ def test_material_rename_repairs_override_collision_end_to_end(cache):
     ev = Evaluation(sc)
     values = {n: r.value() for n, r in ev.records().items()}
     report = validate_outputs(values, asserts=sc.asserts,
-                              origins=ev.material_origins())
+                              origins=walks.material_origins(ev))
     assert report["ok"] is False
     for name, other, ref in (("a", "b", "rf01"), ("b", "a", "rf02")):
         checks = {c["check"]: c for c in report["outputs"][name]["checks"]}
@@ -297,14 +298,14 @@ def test_material_rename_repairs_override_collision_end_to_end(cache):
     ev = Evaluation(sc)
     values = {n: r.value() for n, r in ev.records().items()}
     assert validate_outputs(
-        values, asserts=sc.asserts, origins=ev.material_origins()
+        values, asserts=sc.asserts, origins=walks.material_origins(ev)
     )["ok"] is True
     result = export_asset(sc, profile="gltf", out_dir=cache / "exports")
     assert result["ok"] is True
     doc, _ = parse_glb((cache / "exports" / "root.glb").read_bytes())
     names = sorted(m["name"] for m in doc["materials"])
     assert names == ["paint", "paint_rough"]
-    assert ev.material_origins() == {
+    assert walks.material_origins(ev) == {
         "a": {"refs": ["rf01"]},
         "b": {"refs": []},
     }

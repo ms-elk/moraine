@@ -101,6 +101,7 @@ from ..engine import diff as diff_mod
 from ..engine import stats as stats_mod
 from ..engine import tiers as tiers_mod
 from ..engine import validation
+from ..engine import walks
 from ..engine.evaluator import Evaluation
 from ..errors import MoraineError
 from ..recipe import target as target_mod
@@ -581,7 +582,7 @@ class MoraineServer:
         # reference-borne names come from this evaluation, and a
         # file-state pass refreshes the set every later classification
         # reads (``_overlaid_asset`` classifies before it evaluates).
-        ref_names = tiers_mod.reference_material_names(results, ev.material_origins())
+        ref_names = tiers_mod.reference_material_names(results, walks.material_origins(ev))
         if not overrides:
             self._reference_material_names = ref_names
         tmap = pre[1] if pre else tiers_mod.classify(sc, reference_names=ref_names)

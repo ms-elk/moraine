@@ -10,6 +10,7 @@ import pytest
 
 from moraine3d.core import asset as asset_mod
 from moraine3d.core.mesh import Instances
+from moraine3d.engine import walks
 from moraine3d.engine.export import build_glb, decompose_trs, profile_checks
 from moraine3d.errors import MoraineError
 from moraine3d.ops import array, box, material, transform
@@ -545,7 +546,7 @@ def test_material_origins_is_trait_driven(tmp_path):
         '{"id": "b7", "op": "box", "params": {}},\n'
         '{"id": "mt7", "op": "mate", "inputs": ["base_t", "b7", "t6"], "params": {"anchor": "top", "face": "bottom"}}\n'
         '], "outputs": {"a": "r1", "b": "r2", "c": "s3", "d": "b4", "e": "pl5", "f": "mt6", "g": "mt7"}}', encoding="utf-8")
-    origins = Evaluation(asset_mod.load(root)).material_origins()
+    origins = walks.material_origins(Evaluation(asset_mod.load(root)))
     assert origins == {
         "a": {"refs": ["r1"]},
         "b": {"refs": []},

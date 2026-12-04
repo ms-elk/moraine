@@ -7,6 +7,7 @@ import pytest
 from moraine3d.cache.records import load_value, save_value
 from moraine3d.core import asset as asset_mod
 from moraine3d.core.mesh import Mesh
+from moraine3d.engine import walks
 from moraine3d.ops import boolean, box, noise_displace, sphere, transform, unwrap
 from support.engine import Evaluation
 
@@ -95,7 +96,7 @@ def test_dropping_op_declares_and_validate_warns(tmp_path, monkeypatch):
     sc = asset_mod.load(path)
     ev = Evaluation(sc)
     ev.records()
-    warnings = ev.attribute_drop_warnings()
+    warnings = walks.attribute_drop_warnings(ev)
     assert len(warnings) == 1
     w = warnings[0]
     assert w["node"] == "d1" and w["op"] == "boolean"
@@ -145,7 +146,7 @@ def test_drop_warnings_only_for_losses_that_reach_an_output(tmp_path, monkeypatc
         path.write_text(json.dumps(doc), encoding="utf-8")
         ev = Evaluation(asset_mod.load(path))
         ev.records()
-        return ev.attribute_drop_warnings()
+        return walks.attribute_drop_warnings(ev)
 
     import json
 

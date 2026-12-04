@@ -70,7 +70,7 @@ PLACEMENT = "identity"  # binds a material; positions untouched
 
 def authors_material(params: dict) -> bool:
     """Every material node binds an identity the enclosing asset owns
-    (Evaluation.material_origins; the knob panel's authored-identity
+    (walks.material_origins; the knob panel's authored-identity
     scope, DESIGN 7.2)."""
     return True
 

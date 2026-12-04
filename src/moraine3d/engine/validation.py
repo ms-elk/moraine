@@ -12,6 +12,7 @@ from ..core.mesh import no_copies
 from ..verify.validate import (
     VERDICT_CHANNELS, append_ref_asserts, validate_outputs,
 )
+from . import walks
 
 
 def report(sc: Asset, ev) -> tuple[dict, dict]:
@@ -27,11 +28,11 @@ def report(sc: Asset, ev) -> tuple[dict, dict]:
     out = validate_outputs(
         values,
         checks_policy=sc.checks,
-        warnings=ev.attribute_drop_warnings() + ev.shading_warnings(),
+        warnings=walks.attribute_drop_warnings(ev) + walks.shading_warnings(ev),
         asserts=sc.asserts,
         asset_checks=sc.asset_checks,
         budgets=sc.budgets,
-        origins=ev.material_origins(),
+        origins=walks.material_origins(ev),
         ref_embeds=ev.embedded_via_refs(),
         groups=sc.groups,
         params=params_mod.range_entries(sc),
@@ -41,7 +42,7 @@ def report(sc: Asset, ev) -> tuple[dict, dict]:
         excused=asset_mod.excused_outputs(sc),
     )
     out = append_ref_asserts(out, ev.ref_asserts())
-    mates = ev.mate_frames()
+    mates = walks.mate_frames(ev)
     if mates:
         out["mates"] = mates
     return out, values

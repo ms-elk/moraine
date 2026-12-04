@@ -8,6 +8,7 @@ import pytest
 
 from moraine3d.core import asset as asset_mod
 from moraine3d.core import sources as sources_mod
+from moraine3d.engine import walks
 from moraine3d.errors import MoraineError, OpError, AssetError
 from moraine3d.ops import asset_ref as asset_ref_mod
 from support import flatten, projects
@@ -669,11 +670,11 @@ def test_drop_warnings_stay_producer_side(cache):
     )
     ev = Evaluation(asset_mod.load(root))
     ev.records()
-    assert ev.attribute_drop_warnings() == []
+    assert walks.attribute_drop_warnings(ev) == []
     # The producer sees it in its own validate.
     ev = Evaluation(projects.load(proj / "subassets" / "part.star"))
     ev.records()
-    (w,) = ev.attribute_drop_warnings()
+    (w,) = walks.attribute_drop_warnings(ev)
     assert w["node"] == "d1" and w["dropped"] == ["TEXCOORD_0"] and "asset" not in w
 
 
@@ -1152,7 +1153,7 @@ def test_drop_warnings_never_re_raised_for_any_identity(cache):
     )
     ev = Evaluation(asset_mod.load(root))
     ev.records()
-    assert ev.attribute_drop_warnings() == []
+    assert walks.attribute_drop_warnings(ev) == []
 
 
 # -- sub-asset asserts through asset_ref (DESIGN 4.6) -----------------------

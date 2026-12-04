@@ -16,6 +16,7 @@ from moraine3d.core import predicates
 from moraine3d.core import asserts as vocab
 from moraine3d.core import asset as asset_mod
 from moraine3d.core.mesh import Mesh
+from moraine3d.engine import walks
 from moraine3d.errors import MoraineError, OpError, AssetError
 from moraine3d.ops import bake_instances, box
 from moraine3d.ops import place as place_op
@@ -499,7 +500,7 @@ def test_topology_rebuild_drops_groups_with_warning(tmp_path, monkeypatch):
     ev = Evaluation(sc)
     recs = ev.records()
     assert "groups" not in recs["main"].stats
-    warnings = ev.attribute_drop_warnings()
+    warnings = walks.attribute_drop_warnings(ev)
     drops = [w for w in warnings if w["warning"] == "groups_dropped"]
     assert len(drops) == 1 and drops[0]["groups"] == ["top"]
 

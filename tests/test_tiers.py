@@ -7,6 +7,7 @@ import json
 from moraine3d.core import params as params_mod
 from moraine3d.core import asset as asset_mod
 from moraine3d.engine import tiers
+from moraine3d.engine import walks
 from support.ir import with_knob_values
 from support.engine import Evaluation
 
@@ -204,7 +205,7 @@ def _kit_project(tmp_path, ref_params: dict):
     )
     sc = asset_mod.load(proj / "proj.mora")
     ev = Evaluation(sc)
-    names = tiers.reference_material_names(ev.results(), ev.material_origins())
+    names = tiers.reference_material_names(ev.results(), walks.material_origins(ev))
     return sc, names
 
 

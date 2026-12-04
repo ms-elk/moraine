@@ -74,7 +74,7 @@ PARAMS = frozenset(PARAM_KINDS)
 ATTRIBUTE_POLICY = "preserved"  # identity over the referenced output
 # The value originates in another asset: the evaluator routes the node
 # through its reference path, and graph walks / the material-origin
-# walk (Evaluation.material_origins) treat it as a file boundary.
+# walk (walks.material_origins) treat it as a file boundary.
 IS_REFERENCE = True
 
 
