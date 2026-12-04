@@ -25,6 +25,7 @@ the area (the square roots are compared).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import math
 
@@ -47,7 +48,6 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
     failing copies as ``name[i]`` (``detail.failing_copies``) and the
     loosest copy rides the entry as ``every_max``."""
     s = common.PairScope(ctx, entry, a, spec.DEFAULT_TOL)
-    tol = s.tol
     if s.why is not None:
         entry["ok"] = False
         entry["fix"] = s.why
@@ -64,6 +64,20 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
     # one copy. A group's member is judged apart from the other members.
     quantified = [n for n in every_names if s.srcs[n][1] is not None or len(side(n)) > 1]
     min_area = a.get("min_area")
+    _check_union(entry, s, ctx, quantified, min_area, fix)
+    if every:
+        _check_every(entry, s, ctx, every_names, quantified, min_area, fix, detail)
+    common.unchecked_instanced(entry, "instanced_copies", [n for n in s.inst if n not in every_names])
+    common.conclude(entry, fix, detail)
+
+
+def _check_union(
+    entry: dict, s: common.PairScope, ctx: common.Context,
+    quantified: list[str], min_area: float | None, fix: list[str],
+) -> None:
+    """The two sides as unions: the area they share, and, where
+    ``every`` quantifies no instanced side, their closest approach."""
+    tol = s.tol
     if min_area is not None:
         # The union's shared area rides every bearing entry; it is the
         # verdict's measure where no instanced side is quantified.
@@ -84,7 +98,7 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
             )
     if not quantified:
         # The union check; when `every` quantifies an instanced side the
-        # per-copy minima below imply it (their minimum is the union's).
+        # per-copy minima imply it (their minimum is the union's).
         broad = s.pair_broad(s.name_a, s.name_b)
         best = s.pair_best(broad)
         if best is not None and best <= tol:
@@ -98,130 +112,157 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
                     f"closest approach between '{s.name_a}' and '{s.name_b}' is "
                     f"{exact:.4g} m (contact tol {tol:.6g} m); {advice}"
                 )
-    if every:
-        counts: dict[str, int] = {}
-        failing_copies: list[tuple[str, float]] = []
-        loosest: tuple[str, float] | None = None  # the copy farthest from touching
-        closest: float | None = None  # the union's closest approach
-        bare: list[tuple[str, float]] = []  # copies sharing too little face
-        least: tuple[str, float] | None = None  # the copy sharing least
-        for n in every_names:
-            src = s.srcs[n]
-            if n not in quantified:
-                # Its one copy is the union: the pair check above, or,
-                # where the other side is quantified, what that side's
-                # per-copy checks imply.
-                counts[n] = 1
-                continue
-            plain = src[1] is None
 
-            def copy(i: int, src=src, n=n, plain=plain):
-                if plain:
-                    return src, s.bounds[n], n
-                return copy_source(src, i), copy_bounds(src, i), f"{n}[{i}]"
 
-            # The other side's members (a group's union is the minimum
-            # over them; an output is its own one member).
-            others = ctx.members(s.name_b) if n in s.mem_a else s.mem_a
-            k = 1 if plain else len(src[1])
-            counts[n] = k
-            # The other output culled once to within tol of this output's
-            # union box (sound for every copy's threshold test); each
-            # copy culls that again by its own box.
-            lo, hi = s.bounds[n]
-            near = {q: cull_source(s.srcs[q], lo - tol, hi + tol) for q in others}
-            pending: list[tuple[int, dict[str, float | None]]] = []
-            for i in range(k):
-                cs, cb, label = copy(i)
-                if min_area is None:
-                    ds = {q: surface_distance(cs, cb, near[q][0], near[q][1], tol) for q in others}
-                else:
-                    # This copy's triangles within tol of each partner's
-                    # box, built once and read by both measures (the
-                    # threshold's minimizer lies inside that box, so the
-                    # distance over the culled set is the copy's).
-                    shared, ds = 0.0, {}
-                    for q in others:
-                        cq, cqb = cull_source(cs, s.bounds[q][0] - tol, s.bounds[q][1] + tol)
-                        tq = cull_source(near[q][0], cb[0] - tol, cb[1] + tol)[0][0]
-                        shared += shared_area(cq[0], tq, tol)
-                        ds[q] = surface_distance(cq, cqb, near[q][0], near[q][1], tol)
-                    if least is None or shared < least[1]:
-                        least = (label, shared)
-                    if _short(entry, shared, min_area):
-                        bare.append((label, shared))
-                found = [d for d in ds.values() if d is not None]
-                d = min(found) if found else None
-                if d is None or d > tol:
-                    pending.append((i, ds))
-                    continue
-                if loosest is None or d > loosest[1]:
-                    loosest = (label, d)  # exact: within the inflation
-                if closest is None or d < closest:
-                    closest = d
-            if pending:
-                # Exact distances for the message: one cull of the other
-                # side at the largest proven reach serves every failing
-                # copy (each minimizer lies within its own bound of its
-                # copy, hence inside the union box inflated by the max);
-                # every (copy, member) pair searches under its own bound.
-                uppers = {
-                    (i, q): ds[q] if ds[q] is not None
-                    else surface_sample_bound(copy(i)[0], s.srcs[q])
-                    for i, ds in pending for q in others
-                }
-                reach = max(uppers.values()) * (1.0 + 1e-9) + 1e-12
-                wide = {q: cull_source(s.srcs[q], lo - reach, hi + reach) for q in others}
-                for i, _ds in pending:
-                    cs, cb, label = copy(i)
-                    exact = min(
-                        exact_surface_distance(
-                            cs, cb, wide[q][0], wide[q][1], upper=uppers[(i, q)],
-                        )
-                        for q in others
-                    )
-                    if common.misses(entry, exact - tol):
-                        failing_copies.append((label, exact))
-                    if loosest is None or exact > loosest[1]:
-                        loosest = (label, exact)
-                    if closest is None or exact < closest:
-                        closest = exact
-        entry["every"] = counts
-        if closest is not None and "distance" not in entry:
-            # The union's minimum is the per-copy minimum, every copy
-            # measured exactly: the entry carries `distance` like an
-            # unquantified one (DESIGN 5.2).
-            entry["distance"] = round(closest, 12)
-        if loosest is not None:
-            # The loosest copy rides the entry pass or fail (DESIGN
-            # 5.2): on a green entry it is the contact closest to
-            # not being one.
-            entry["every_max"] = [loosest[0], round(loosest[1], 12)]
-        if failing_copies:
-            listed = common.listed(failing_copies, lambda f: f"'{f[0]}' is {f[1]:.4g} m away")
-            advice = common.owner_advice(entry, "close the gaps", "set an explicit tol")
-            fix.append(
-                f"{len(failing_copies)} copies not touching the other output: "
-                f"{listed} (contact tol {tol:.6g} m); {advice}"
+@dataclasses.dataclass
+class _Tally:
+    """What ``every`` found over the copies it judged."""
+
+    # copies not touching
+    failing: list[tuple[str, float]] = dataclasses.field(default_factory=list)
+    loosest: tuple[str, float] | None = None  # the copy farthest from touching
+    closest: float | None = None  # the union's closest approach
+    # copies sharing too little face
+    bare: list[tuple[str, float]] = dataclasses.field(default_factory=list)
+    least: tuple[str, float] | None = None  # the copy sharing least
+
+    def measured(self, label: str, d: float) -> None:
+        if self.loosest is None or d > self.loosest[1]:
+            self.loosest = (label, d)
+        if self.closest is None or d < self.closest:
+            self.closest = d
+
+
+def _check_every(
+    entry: dict, s: common.PairScope, ctx: common.Context,
+    every_names: list[str], quantified: list[str], min_area: float | None,
+    fix: list[str], detail: dict,
+) -> None:
+    """The ``every`` form: each copy of the named outputs against the
+    other side."""
+    tol = s.tol
+    counts: dict[str, int] = {}
+    tally = _Tally()
+    for n in every_names:
+        if n not in quantified:
+            # Its one copy is the union: the pair check, or, where the
+            # other side is quantified, what that side's per-copy
+            # checks imply.
+            counts[n] = 1
+            continue
+        counts[n] = _judge_copies(entry, s, ctx, n, min_area, tally)
+    entry["every"] = counts
+    if tally.closest is not None and "distance" not in entry:
+        # The union's minimum is the per-copy minimum, every copy
+        # measured exactly: the entry carries `distance` like an
+        # unquantified one (DESIGN 5.2).
+        entry["distance"] = round(tally.closest, 12)
+    if tally.loosest is not None:
+        # The loosest copy rides the entry pass or fail (DESIGN
+        # 5.2): on a green entry it is the contact closest to
+        # not being one.
+        entry["every_max"] = [tally.loosest[0], round(tally.loosest[1], 12)]
+    if tally.failing:
+        listed = common.listed(tally.failing, lambda f: f"'{f[0]}' is {f[1]:.4g} m away")
+        advice = common.owner_advice(entry, "close the gaps", "set an explicit tol")
+        fix.append(
+            f"{len(tally.failing)} copies not touching the other output: "
+            f"{listed} (contact tol {tol:.6g} m); {advice}"
+        )
+        detail["failing_copies"] = [[c, round(d, 12)] for c, d in tally.failing]
+    if tally.least is not None:
+        # The copy sharing least rides the entry pass or fail: on a
+        # green entry it is the seat closest to not being one.
+        entry["area_min"] = [tally.least[0], round(tally.least[1], 12)]
+    if tally.bare:
+        listed = common.listed(tally.bare, lambda f: f"'{f[0]}' shares {f[1]:.4g} m^2")
+        advice = common.owner_advice(
+            entry, "seat the copies on a face", "lower min_area", knob="min_area"
+        )
+        fix.append(
+            f"{len(tally.bare)} copies share less than min_area {min_area:.6g} m^2 "
+            f"of face with the other output: {listed}; an edge or corner "
+            f"contact has no area - {advice}"
+        )
+        detail["bare_copies"] = [[c, round(v, 12)] for c, v in tally.bare]
+
+
+def _judge_copies(
+    entry: dict, s: common.PairScope, ctx: common.Context,
+    n: str, min_area: float | None, tally: _Tally,
+) -> int:
+    """Each copy of output ``n`` against the other side, into ``tally``:
+    its distance and, in the bearing form, the face area it shares.
+    Returns the copies judged."""
+    tol = s.tol
+    src = s.srcs[n]
+    plain = src[1] is None
+
+    def copy(i: int):
+        if plain:
+            return src, s.bounds[n], n
+        return copy_source(src, i), copy_bounds(src, i), f"{n}[{i}]"
+
+    # The other side's members (a group's union is the minimum
+    # over them; an output is its own one member).
+    others = ctx.members(s.name_b) if n in s.mem_a else s.mem_a
+    k = 1 if plain else len(src[1])
+    # The other output culled once to within tol of this output's
+    # union box (sound for every copy's threshold test); each
+    # copy culls that again by its own box.
+    lo, hi = s.bounds[n]
+    near = {q: cull_source(s.srcs[q], lo - tol, hi + tol) for q in others}
+    pending: list[tuple[int, dict[str, float | None]]] = []
+    for i in range(k):
+        cs, cb, label = copy(i)
+        if min_area is None:
+            ds = {q: surface_distance(cs, cb, near[q][0], near[q][1], tol) for q in others}
+        else:
+            # This copy's triangles within tol of each partner's
+            # box, built once and read by both measures (the
+            # threshold's minimizer lies inside that box, so the
+            # distance over the culled set is the copy's).
+            shared, ds = 0.0, {}
+            for q in others:
+                cq, cqb = cull_source(cs, s.bounds[q][0] - tol, s.bounds[q][1] + tol)
+                tq = cull_source(near[q][0], cb[0] - tol, cb[1] + tol)[0][0]
+                shared += shared_area(cq[0], tq, tol)
+                ds[q] = surface_distance(cq, cqb, near[q][0], near[q][1], tol)
+            if tally.least is None or shared < tally.least[1]:
+                tally.least = (label, shared)
+            if _short(entry, shared, min_area):
+                tally.bare.append((label, shared))
+        found = [d for d in ds.values() if d is not None]
+        d = min(found) if found else None
+        if d is None or d > tol:
+            pending.append((i, ds))
+            continue
+        tally.measured(label, d)  # exact: within the inflation
+    if pending:
+        # Exact distances for the message: one cull of the other
+        # side at the largest proven reach serves every failing
+        # copy (each minimizer lies within its own bound of its
+        # copy, hence inside the union box inflated by the max);
+        # every (copy, member) pair searches under its own bound.
+        uppers = {
+            (i, q): ds[q] if ds[q] is not None
+            else surface_sample_bound(copy(i)[0], s.srcs[q])
+            for i, ds in pending for q in others
+        }
+        reach = max(uppers.values()) * (1.0 + 1e-9) + 1e-12
+        wide = {q: cull_source(s.srcs[q], lo - reach, hi + reach) for q in others}
+        for i, _ds in pending:
+            cs, cb, label = copy(i)
+            exact = min(
+                exact_surface_distance(
+                    cs, cb, wide[q][0], wide[q][1], upper=uppers[(i, q)],
+                )
+                for q in others
             )
-            detail["failing_copies"] = [[c, round(d, 12)] for c, d in failing_copies]
-        if least is not None:
-            # The copy sharing least rides the entry pass or fail: on a
-            # green entry it is the seat closest to not being one.
-            entry["area_min"] = [least[0], round(least[1], 12)]
-        if bare:
-            listed = common.listed(bare, lambda f: f"'{f[0]}' shares {f[1]:.4g} m^2")
-            advice = common.owner_advice(
-                entry, "seat the copies on a face", "lower min_area", knob="min_area"
-            )
-            fix.append(
-                f"{len(bare)} copies share less than min_area {min_area:.6g} m^2 "
-                f"of face with the other output: {listed}; an edge or corner "
-                f"contact has no area - {advice}"
-            )
-            detail["bare_copies"] = [[c, round(v, 12)] for c, v in bare]
-    common.unchecked_instanced(entry, "instanced_copies", [n for n in s.inst if n not in every_names])
-    common.conclude(entry, fix, detail)
+            if common.misses(entry, exact - tol):
+                tally.failing.append((label, exact))
+            tally.measured(label, exact)
+    return k
 
 
 def _area_between(s: common.PairScope, p: str, q: str, tol: float) -> float:

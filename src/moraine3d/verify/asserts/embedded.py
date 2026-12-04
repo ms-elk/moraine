@@ -58,51 +58,68 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
     mn, mx = spec.band(a)
     entry["min"] = mn
     entry["max"] = mx  # None -> JSON null: declared unbounded, visibly
-    band = f"[{mn:.6g}, {'unbounded' if mx is None else format(mx, '.6g')}] m"
     if len(outs) == 2:
-        name_a, name_b = outs
-        if mn == 0.0 and mx is None:
-            # The pair form's pure free-overlap declaration: a band
-            # admitting every depth reads no verdict, so the intersection
-            # (and its erosion pass) is skipped as the copy form's is, and
-            # no solid is needed for a claim that polices nothing.
-            entry["measured"] = False
-            entry["ok"] = True
-            return
-        (ma, why_a), (mb, why_b) = ctx.solid(name_a), ctx.solid(name_b)
-        why = why_a or why_b
-        if why is not None:
-            common.refuse(entry, why)
-            return
-        vol, dep = depth.intersection_depth(ma ^ mb)
-        entry["depth"] = round(dep, 12)
-        low = common.misses(entry, mn - dep)
-        high = mx is not None and common.misses(entry, dep - mx)
-        entry["ok"] = not (low or high)
-        if not entry["ok"]:
-            if low:
-                advice = common.owner_advice(
-                    entry, "deepen the embed",
-                    "write 'min': 0 if free overlap is the intent (a depth "
-                    "with no design value, e.g. a scatter sunk into displaced "
-                    "terrain), or drop the embedded declaration if the parts "
-                    "no longer meet",
-                    knob="band",
-                )
-                side = f"under the declared embed min {mn:.6g} m; {advice}"
-            else:
-                advice = common.owner_advice(
-                    entry, "back the part out",
-                    "raise the band if the deeper embed is the design",
-                    knob="band",
-                )
-                side = f"over the declared embed max {mx:.6g} m; {advice}"
-            entry["fix"] = (
-                f"outputs '{name_a}' and '{name_b}' overlap ~{dep:.4g} m "
-                f"deep ({vol:.6g} m^3), {side}"
-            )
+        _check_pair(entry, ctx, outs[0], outs[1], mn, mx)
+    else:
+        _check_copies(entry, a, ctx, outs[0], mn, mx)
+
+
+def _check_pair(
+    entry: dict, ctx: common.Context, name_a: str, name_b: str,
+    mn: float, mx: float | None,
+) -> None:
+    """The pair form: the two outputs' intersection depth against the
+    band."""
+    if mn == 0.0 and mx is None:
+        # The pair form's pure free-overlap declaration: a band
+        # admitting every depth reads no verdict, so the intersection
+        # (and its erosion pass) is skipped as the copy form's is, and
+        # no solid is needed for a claim that polices nothing.
+        entry["measured"] = False
+        entry["ok"] = True
         return
-    name = outs[0]
+    (ma, why_a), (mb, why_b) = ctx.solid(name_a), ctx.solid(name_b)
+    why = why_a or why_b
+    if why is not None:
+        common.refuse(entry, why)
+        return
+    vol, dep = depth.intersection_depth(ma ^ mb)
+    entry["depth"] = round(dep, 12)
+    low = common.misses(entry, mn - dep)
+    high = mx is not None and common.misses(entry, dep - mx)
+    entry["ok"] = not (low or high)
+    if not entry["ok"]:
+        if low:
+            advice = common.owner_advice(
+                entry, "deepen the embed",
+                "write 'min': 0 if free overlap is the intent (a depth "
+                "with no design value, e.g. a scatter sunk into displaced "
+                "terrain), or drop the embedded declaration if the parts "
+                "no longer meet",
+                knob="band",
+            )
+            side = f"under the declared embed min {mn:.6g} m; {advice}"
+        else:
+            advice = common.owner_advice(
+                entry, "back the part out",
+                "raise the band if the deeper embed is the design",
+                knob="band",
+            )
+            side = f"over the declared embed max {mx:.6g} m; {advice}"
+        entry["fix"] = (
+            f"outputs '{name_a}' and '{name_b}' overlap ~{dep:.4g} m "
+            f"deep ({vol:.6g} m^3), {side}"
+        )
+
+
+def _check_copies(
+    entry: dict, a: dict, ctx: common.Context, name: str,
+    mn: float, mx: float | None,
+) -> None:
+    """The copy forms: every overlapping copy pair of one instanced
+    output against the band and, under ``connected``, the copies as
+    one body."""
+    band = f"[{mn:.6g}, {'unbounded' if mx is None else format(mx, '.6g')}] m"
     value = ctx.values[name]
     if isinstance(value, Image):
         common.refuse(entry, f"output '{name}' is an image; assertions apply to geometry")

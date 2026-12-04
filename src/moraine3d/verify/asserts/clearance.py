@@ -99,40 +99,48 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
         # The upper edge is existential over copies, as contact's is.
         common.unchecked_instanced(entry, "instanced_copies", s.inst)
     if s.others_mode and failing_pairs:
-        # Its own key: the `self` block below fills `failing_pairs`
+        # Its own key: the `self` form fills `failing_pairs`
         # with copy-pair rows of a different arity.
         detail["failing_partners"] = [[nb, round(d, 12)] for nb, d in failing_pairs]
     if a.get("self"):
-        checked = 0
-        failing: list[tuple[str, str, float]] = []
-        closest: tuple[str, str, float] | None = None
-        for n in s.inst:
-            pairs_n, fail_n, known = self_clearance_pairs(s.srcs[n], gap_min)
-            checked += pairs_n
-            fail_n = [(i, j, d) for i, j, d in fail_n if common.misses(entry, gap_min - d)]
-            failing.extend((f"{n}[{i}]", f"{n}[{j}]", d) for i, j, d in fail_n)
-            # The tightest gap rides the entry pass or fail: a failing
-            # pair is the closest by construction, a green scope is
-            # searched once (DESIGN 5.2), seeded with the pairs the
-            # clearance pass already priced.
-            near = (
-                min(fail_n, key=lambda t: t[2]) if fail_n
-                else closest_copy_pair(s.srcs[n], gap_min, known=known)
-            )
-            if near is not None and (closest is None or near[2] < closest[2]):
-                closest = (f"{n}[{near[0]}]", f"{n}[{near[1]}]", near[2])
-        entry["self_pairs"] = checked
-        if closest is not None:
-            entry["self_min"] = [closest[0], closest[1], round(closest[2], 12)]
-        if failing:
-            listed = common.listed(
-                failing, lambda t: f"'{t[0]}' and '{t[1]}' come within {t[2]:.4g} m"
-            )
-            fix.append(
-                f"{listed} (clearance min {gap_min:.6g} m); increase the array "
-                f"step, reseed the scatter, or shrink the prototype"
-            )
-            detail["failing_pairs"] = [[x, y, round(d, 12)] for x, y, d in failing]
+        _check_self(entry, s, gap_min, fix, detail)
     else:
         common.unchecked_instanced(entry, "instanced_self_pairs", s.inst)
     common.conclude(entry, fix, detail)
+
+
+def _check_self(
+    entry: dict, s: common.PairScope, gap_min: float, fix: list[str], detail: dict,
+) -> None:
+    """The ``self`` form: every copy pair of each instanced output in
+    scope against ``min``."""
+    checked = 0
+    failing: list[tuple[str, str, float]] = []
+    closest: tuple[str, str, float] | None = None
+    for n in s.inst:
+        pairs_n, fail_n, known = self_clearance_pairs(s.srcs[n], gap_min)
+        checked += pairs_n
+        fail_n = [(i, j, d) for i, j, d in fail_n if common.misses(entry, gap_min - d)]
+        failing.extend((f"{n}[{i}]", f"{n}[{j}]", d) for i, j, d in fail_n)
+        # The tightest gap rides the entry pass or fail: a failing
+        # pair is the closest by construction, a green scope is
+        # searched once (DESIGN 5.2), seeded with the pairs the
+        # clearance pass already priced.
+        near = (
+            min(fail_n, key=lambda t: t[2]) if fail_n
+            else closest_copy_pair(s.srcs[n], gap_min, known=known)
+        )
+        if near is not None and (closest is None or near[2] < closest[2]):
+            closest = (f"{n}[{near[0]}]", f"{n}[{near[1]}]", near[2])
+    entry["self_pairs"] = checked
+    if closest is not None:
+        entry["self_min"] = [closest[0], closest[1], round(closest[2], 12)]
+    if failing:
+        listed = common.listed(
+            failing, lambda t: f"'{t[0]}' and '{t[1]}' come within {t[2]:.4g} m"
+        )
+        fix.append(
+            f"{listed} (clearance min {gap_min:.6g} m); increase the array "
+            f"step, reseed the scatter, or shrink the prototype"
+        )
+        detail["failing_pairs"] = [[x, y, round(d, 12)] for x, y, d in failing]
