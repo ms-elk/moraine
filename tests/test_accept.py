@@ -10,6 +10,7 @@ import json
 import pytest
 
 from moraine3d.app import server as server_mod
+from moraine3d.app import supervise as supervise_mod
 from moraine3d.app.server import ClientState, MoraineServer
 
 from support.recipes import workspace, write_files
@@ -826,7 +827,7 @@ def test_a_change_to_the_file_is_a_change_the_watch_takes(tmp_path, monkeypatch,
     async def feed(_root):
         yield [("added", str(project / name))]
 
-    monkeypatch.setattr(server_mod, "awatch", feed)
+    monkeypatch.setattr(supervise_mod, "awatch", feed)
     asyncio.run(server._watch(None))
     rows = {p["param_id"]: p["value"] for p in server.param_payload["params"]}
     assert rows["height"] == (2.5 if name == "params.json" else 2.0)

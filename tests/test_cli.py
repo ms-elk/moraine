@@ -821,6 +821,7 @@ def test_server_run_maps_address_in_use_to_port_in_use(tmp_path, monkeypatch):
     import pytest
 
     from moraine3d.app import server as server_mod
+    from moraine3d.app import supervise as supervise_mod
     from moraine3d.errors import MoraineError
 
     monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
@@ -829,7 +830,7 @@ def test_server_run_maps_address_in_use_to_port_in_use(tmp_path, monkeypatch):
         def bind_taken(port, _code=code):
             raise OSError(_code, "address already in use")
 
-        monkeypatch.setattr(server_mod, "_claim_port", bind_taken)
+        monkeypatch.setattr(supervise_mod, "claim_port", bind_taken)
         with pytest.raises(MoraineError) as exc:
             server_mod.run(proj / "asset.mora", port=8642, open_browser=False)
         assert exc.value.code == "port_in_use", code
@@ -848,19 +849,21 @@ def test_server_run_claims_the_port_before_it_evaluates(tmp_path, monkeypatch):
     import pytest
 
     from moraine3d.app import server as server_mod
+    from moraine3d.app import supervise as supervise_mod
+    from moraine3d.app import wire as wire_mod
     from moraine3d.errors import MoraineError
 
     monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
     proj = _write_project(tmp_path)
     events: list[str] = []
     monkeypatch.setattr(
-        server_mod, "_log", lambda event, **fields: events.append(event)
+        wire_mod, "log", lambda event, **fields: events.append(event)
     )
 
     async def stop_after_bind(self, *args, **kwargs):
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(server_mod.MoraineServer, "_rearm_forever", stop_after_bind)
+    monkeypatch.setattr(supervise_mod, "rearm_forever", stop_after_bind)
 
     held = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     held.bind(("127.0.0.1", 0))
@@ -885,19 +888,21 @@ def test_server_run_listens_when_the_first_evaluation_fails(tmp_path, monkeypatc
     import asyncio
 
     from moraine3d.app import server as server_mod
+    from moraine3d.app import supervise as supervise_mod
+    from moraine3d.app import wire as wire_mod
 
     monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
     proj = _write_project(tmp_path)
     (proj / "asset.star").write_text("mo.box(", encoding="utf-8")
     events: list[str] = []
     monkeypatch.setattr(
-        server_mod, "_log", lambda event, **fields: events.append(event)
+        wire_mod, "log", lambda event, **fields: events.append(event)
     )
 
     async def stop_after_bind(self, *args, **kwargs):
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(server_mod.MoraineServer, "_rearm_forever", stop_after_bind)
+    monkeypatch.setattr(supervise_mod, "rearm_forever", stop_after_bind)
     server_mod.run(proj / "asset.star", port=0, open_browser=False)
     assert "asset_updated" not in events
     assert events.index("asset_error") < events.index("serving")

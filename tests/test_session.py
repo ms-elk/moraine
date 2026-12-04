@@ -354,14 +354,14 @@ def test_pins_leave_no_event(tmp_path, monkeypatch):
     asyncio.run(server._reload_and_broadcast(trigger="startup"))
     client = object()
     server.clients[client] = ClientState()
-    asyncio.run(server._select(client, {
+    asyncio.run(server.pinboard.select(client, {
         "type": "select", "action": "pin", "output": "main", "face": 0,
         "position": [0.25, 0.5, 0.1259],
     }))
-    asyncio.run(server._select(client, {
+    asyncio.run(server.pinboard.select(client, {
         "type": "select", "action": "pin", "output": "nope", "face": 0,
     }))
-    asyncio.run(server._select(client, {"type": "select", "action": "clear"}))
+    asyncio.run(server.pinboard.select(client, {"type": "select", "action": "clear"}))
     evs = _events(tmp_path)
     assert not [e for e in evs if e["event"] == "pin"]
     assert "0.1259" not in json.dumps(evs)

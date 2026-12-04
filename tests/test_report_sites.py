@@ -117,7 +117,7 @@ def test_a_pin_names_the_line_of_the_node_it_points_at(project):
     it points at; the record names the recipe line of that node."""
     server = MoraineServer(project / "yard.star")
     asyncio.run(server._reload_and_broadcast(trigger="startup"))
-    pin = asyncio.run(server._add_pin("post_1", face=0, source="api"))
+    pin = asyncio.run(server.pinboard.add("post_1", face=0, source="api"))
     assert (pin["node_id"], pin["site"]) == ("post_1", "lib/parts.star:3")
 
 
@@ -184,7 +184,7 @@ def test_an_entry_names_the_calls_on_the_way_to_its_line(project, capsys):
         assert {n: o.get("via") for n, o in out["outputs"].items()} == want, cmd
     server = MoraineServer(project / "yard.star")
     asyncio.run(server._reload_and_broadcast(trigger="startup"))
-    pin = asyncio.run(server._add_pin("post_1", face=0, source="api"))
+    pin = asyncio.run(server.pinboard.add("post_1", face=0, source="api"))
     assert pin["via"] == ["yard.star:10"]
 
 

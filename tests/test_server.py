@@ -11,8 +11,11 @@ import json
 
 import pytest
 
+from moraine3d.app import pins as pins_mod
 from moraine3d.app import server as server_mod
 from moraine3d.app import session as session_mod
+from moraine3d.app import supervise as supervise_mod
+from moraine3d.app import timeline as timeline_mod
 from moraine3d.app.server import ClientState, MoraineServer
 from moraine3d.cache import records as records_mod
 from moraine3d.core import asset as asset_mod
@@ -43,7 +46,7 @@ class _Request:
 
 
 def _post_screenshot(server: MoraineServer, body: dict) -> tuple[int, dict]:
-    resp = asyncio.run(server.screenshot(_Request(body)))
+    resp = asyncio.run(server.shots.handle(_Request(body)))
     return resp.status, json.loads(resp.body)
 
 
@@ -113,8 +116,8 @@ def _shoot(server, body, monkeypatch, *, reply_extra=None):
     server.clients[object()] = ClientState()  # pass the no_viewer gate
 
     async def go():
-        task = asyncio.ensure_future(server.screenshot(_Request(body)))
-        while not server.pending_shots and not task.done():
+        task = asyncio.ensure_future(server.shots.handle(_Request(body)))
+        while not server.shots.pending and not task.done():
             await asyncio.sleep(0)
         req = next((m for m in sent if m["type"] == "screenshot_request"), None)
         if req is not None:
@@ -125,7 +128,7 @@ def _shoot(server, body, monkeypatch, *, reply_extra=None):
                 "png": _PNG_B64,
             }
             reply.update(reply_extra or {})
-            server._deliver_screenshot_result(reply)
+            server.shots.deliver(reply)
         resp = await task
         return req, resp.status, json.loads(resp.body)
 
@@ -231,7 +234,7 @@ def test_screenshot_eval_failure_is_loud(tmp_path, monkeypatch):
     status, payload = _post_screenshot(server, {})
     assert status == 500
     assert payload["error"]["code"]
-    assert not server.pending_shots
+    assert not server.shots.pending
     assert [m for m in sent if m.get("type") == "screenshot_request"] == []
 
 
@@ -260,8 +263,8 @@ def test_screenshot_stale_result_ignored_current_client_wins(tmp_path, monkeypat
     server.clients[object()] = ClientState()
 
     async def go():
-        task = asyncio.ensure_future(server.screenshot(_Request({})))
-        while not server.pending_shots and not task.done():
+        task = asyncio.ensure_future(server.shots.handle(_Request({})))
+        while not server.shots.pending and not task.done():
             await asyncio.sleep(0)
         req = next(m for m in sent if m["type"] == "screenshot_request")
         stale = {
@@ -269,17 +272,17 @@ def test_screenshot_stale_result_ignored_current_client_wins(tmp_path, monkeypat
             "request_id": req["request_id"],
             "png": _PNG_B64,  # no protocol echo: pre-upgrade client
         }
-        server._deliver_screenshot_result(stale)
-        assert server.pending_shots  # still waiting, not resolved
+        server.shots.deliver(stale)
+        assert server.shots.pending  # still waiting, not resolved
         good = {**stale, "protocol": req["protocol"]}
-        server._deliver_screenshot_result(good)
+        server.shots.deliver(good)
         resp = await task
         return resp.status, json.loads(resp.body)
 
     status, payload = asyncio.run(go())
     assert status == 200
     assert payload["png"] == _PNG_B64
-    assert not server.stale_shots  # cleaned up on success
+    assert not server.shots.stale  # cleaned up on success
 
 
 def test_screenshot_only_stale_replies_reports_stale_client(tmp_path, monkeypatch):
@@ -287,17 +290,17 @@ def test_screenshot_only_stale_replies_reports_stale_client(tmp_path, monkeypatc
     the failure names the real problem — an old client tab — instead of
     'viewer did not respond' (DESIGN 6)."""
     monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setattr("moraine3d.app.server.SCREENSHOT_TIMEOUT_S", 0.05)
+    monkeypatch.setattr("moraine3d.app.screenshot.SCREENSHOT_TIMEOUT_S", 0.05)
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
     server.clients[object()] = ClientState()
 
     async def go():
-        task = asyncio.ensure_future(server.screenshot(_Request({})))
-        while not server.pending_shots and not task.done():
+        task = asyncio.ensure_future(server.shots.handle(_Request({})))
+        while not server.shots.pending and not task.done():
             await asyncio.sleep(0)
         req = next(m for m in sent if m["type"] == "screenshot_request")
-        server._deliver_screenshot_result(
+        server.shots.deliver(
             {"type": "screenshot_result", "request_id": req["request_id"], "png": _PNG_B64}
         )
         resp = await task
@@ -307,7 +310,7 @@ def test_screenshot_only_stale_replies_reports_stale_client(tmp_path, monkeypatc
     assert status == 502
     assert payload["error"]["code"] == "stale_client"
     assert "reload" in payload["error"]["message"]
-    assert not server.stale_shots and not server.pending_shots  # no leak
+    assert not server.shots.stale and not server.shots.pending  # no leak
 
 
 def test_screenshot_non_dict_body_is_not_a_crash(tmp_path):
@@ -325,7 +328,7 @@ def test_screenshot_meta_reports_watch_dead(tmp_path, monkeypatch):
     the file), but the report must say the viewer display may be stale."""
     monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
     server = _server(tmp_path)
-    asyncio.run(server._mark_watch_dead(RuntimeError("gone")))
+    asyncio.run(server.liveness.mark_watch_dead(RuntimeError("gone")))
     _, status, payload = _shoot(server, {}, monkeypatch)
     assert status == 200
     assert payload["meta"]["watch"] == "dead"
@@ -368,14 +371,14 @@ def test_watch_death_is_reported(tmp_path, monkeypatch):
     says the watch re-arms (the display may be stale meanwhile)."""
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
-    asyncio.run(server._mark_watch_dead(RuntimeError("inotify limit")))
-    assert server.watch_dead is not None
-    assert server.watch_dead["code"] == "watch_dead"
-    assert "re-arms" in server.watch_dead["message"]
-    assert "RuntimeError" in server.watch_dead["message"]
-    assert sent == [{"type": "watch_dead", "error": server.watch_dead}]
+    asyncio.run(server.liveness.mark_watch_dead(RuntimeError("inotify limit")))
+    assert server.liveness.watch_dead is not None
+    assert server.liveness.watch_dead["code"] == "watch_dead"
+    assert "re-arms" in server.liveness.watch_dead["message"]
+    assert "RuntimeError" in server.liveness.watch_dead["message"]
+    assert sent == [{"type": "watch_dead", "error": server.liveness.watch_dead}]
     # A re-arm attempt that dies at birth is the same outage: no flap.
-    asyncio.run(server._mark_watch_dead(RuntimeError("still exhausted")))
+    asyncio.run(server.liveness.mark_watch_dead(RuntimeError("still exhausted")))
     assert len(sent) == 1
     events = [e for e in session_mod.read_events(tmp_path / "log") if e["event"] == "watch_dead"]
     assert len(events) == 1 and events[0]["root"] == str(server.watch_root)
@@ -383,7 +386,7 @@ def test_watch_death_is_reported(tmp_path, monkeypatch):
 
 def test_run_watch_reports_death_and_returns_it(tmp_path, monkeypatch):
     """Per-event reload failures are retried in the loop, so the one
-    failure mode _run_watch cannot retry through is awatch itself dying
+    failure mode run_watch cannot retry through is awatch itself dying
     (root deleted, OS watch resources exhausted) — reported through the
     death callback and returned as True so the caller re-arms; shutdown
     cancellation is not a death (False, no flag, no broadcast)."""
@@ -394,15 +397,15 @@ def test_run_watch_reports_death_and_returns_it(tmp_path, monkeypatch):
 
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
-    monkeypatch.setattr("moraine3d.app.server.awatch", _dying)
+    monkeypatch.setattr("moraine3d.app.supervise.awatch", _dying)
 
     async def noop(_changes):
         pass
 
-    died = asyncio.run(server._run_watch(
-        server.watch_root, noop, server._mark_watch_dead, tag="watch_error",
+    died = asyncio.run(supervise_mod.run_watch(
+        server.watch_root, noop, server.liveness.mark_watch_dead, tag="watch_error",
     ))
-    assert died is True and server.watch_dead is not None
+    assert died is True and server.liveness.watch_dead is not None
     assert [m["type"] for m in sent] == ["watch_dead"]
 
     async def _cancelled(_root):
@@ -411,11 +414,11 @@ def test_run_watch_reports_death_and_returns_it(tmp_path, monkeypatch):
 
     server2 = _server(tmp_path)
     sent2 = _capture_broadcasts(server2, monkeypatch)
-    monkeypatch.setattr("moraine3d.app.server.awatch", _cancelled)
-    died = asyncio.run(server2._run_watch(
-        server2.watch_root, noop, server2._mark_watch_dead, tag="watch_error",
+    monkeypatch.setattr("moraine3d.app.supervise.awatch", _cancelled)
+    died = asyncio.run(supervise_mod.run_watch(
+        server2.watch_root, noop, server2.liveness.mark_watch_dead, tag="watch_error",
     ))
-    assert died is False and server2.watch_dead is None and sent2 == []
+    assert died is False and server2.liveness.watch_dead is None and sent2 == []
 
 
 def test_watch_rearms_after_death(tmp_path, monkeypatch):
@@ -427,8 +430,8 @@ def test_watch_rearms_after_death(tmp_path, monkeypatch):
     file for the edits that landed while dead."""
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
-    monkeypatch.setattr(server_mod, "_REARM_S", 0.01)
-    monkeypatch.setattr(server_mod, "_BIRTH_S", 0.05)
+    monkeypatch.setattr(supervise_mod, "_REARM_S", 0.01)
+    monkeypatch.setattr(supervise_mod, "_BIRTH_S", 0.05)
     reloads: list[dict] = []
 
     async def reload(**kw):
@@ -445,11 +448,11 @@ def test_watch_rearms_after_death(tmp_path, monkeypatch):
         raise asyncio.CancelledError()  # the test's shutdown
         yield  # pragma: no cover
 
-    monkeypatch.setattr(server_mod, "awatch", flaky)
+    monkeypatch.setattr(supervise_mod, "awatch", flaky)
     asyncio.run(server._watch(None))
     assert len(attempts) == 3
     assert [m["type"] for m in sent] == ["watch_dead", "watch_alive"]
-    assert server.watch_dead is None
+    assert server.liveness.watch_dead is None
     assert reloads == [{"drop_overrides": True, "trigger": "watch"}]
     kinds = [e["event"] for e in session_mod.read_events(tmp_path / "log")
              if e["event"].startswith("watch_")]
@@ -492,7 +495,7 @@ def test_watch_batches_route_by_reachability(tmp_path, monkeypatch):
         for batch in batches:
             yield batch
 
-    monkeypatch.setattr(server_mod, "awatch", feed)
+    monkeypatch.setattr(supervise_mod, "awatch", feed)
     asyncio.run(server._watch(None))
     # One reload, for the displayed asset, before the sibling was marked.
     assert reloads == [
@@ -526,10 +529,10 @@ def test_listener_half_death_is_probed_reported_and_rearmed(tmp_path, monkeypatc
     from aiohttp import web
 
     monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
-    monkeypatch.setattr(server_mod, "_LISTEN_PROBE_S", 0.05)
-    monkeypatch.setattr(server_mod, "_LISTEN_PROBE_TIMEOUT_S", 0.2)
-    monkeypatch.setattr(server_mod, "_REARM_S", 0.05)
-    monkeypatch.setattr(server_mod, "_BIRTH_S", 0.05)
+    monkeypatch.setattr(supervise_mod, "_LISTEN_PROBE_S", 0.05)
+    monkeypatch.setattr(supervise_mod, "_LISTEN_PROBE_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(supervise_mod, "_REARM_S", 0.05)
+    monkeypatch.setattr(supervise_mod, "_BIRTH_S", 0.05)
     server = _server(tmp_path)
     server.open_browser = False
     port = _free_port()
@@ -541,23 +544,23 @@ def test_listener_half_death_is_probed_reported_and_rearmed(tmp_path, monkeypatc
         await runner.setup()
         site = web.TCPSite(runner, "127.0.0.1", port)
         await site.start()
-        server._site = site
-        watchdog = asyncio.create_task(server._rearm_forever(
-            lambda: server._run_listen(runner, port), server._mark_listen_alive,
+        server.liveness.site = site
+        watchdog = asyncio.create_task(supervise_mod.rearm_forever(
+            lambda: server.liveness.run_listen(runner, port), server.liveness.mark_listen_alive,
         ))
         try:
-            assert server_mod._site_listening(site) and await server._listen_probe(port)
+            assert supervise_mod.site_listening(site) and await supervise_mod.listen_probe(port)
             # The proactor's failure mode: the listening socket closes,
             # the process and every accepted connection live on.
             site._server.close()
-            assert not server_mod._site_listening(site)
+            assert not supervise_mod.site_listening(site)
             for _ in range(100):
                 await asyncio.sleep(0.05)
-                if server.listen_rearmed:
+                if server.liveness.listen_rearmed:
                     break
-            assert server.listen_rearmed == 1 and server.listen_dead is None
-            assert server._site is not None and server._site is not site
-            assert await server._listen_probe(port)
+            assert server.liveness.listen_rearmed == 1 and server.liveness.listen_dead is None
+            assert server.liveness.site is not None and server.liveness.site is not site
+            assert await supervise_mod.listen_probe(port)
             status = json.loads((await server.status_api(_Request({}, method="GET"))).body)
             assert status["listen"] == "alive" and status["listen_rearmed"] == 1
         finally:
@@ -581,7 +584,7 @@ def test_listen_probe_budget_is_wall_time_off_the_loop(tmp_path, monkeypatch):
     import socket
     import time
 
-    monkeypatch.setattr(server_mod, "_LISTEN_PROBE_TIMEOUT_S", 0.2)
+    monkeypatch.setattr(supervise_mod, "_LISTEN_PROBE_TIMEOUT_S", 0.2)
     server = _server(tmp_path)
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -589,13 +592,13 @@ def test_listen_probe_budget_is_wall_time_off_the_loop(tmp_path, monkeypatch):
         port = listener.getsockname()[1]
 
         async def stalled():
-            probe = asyncio.create_task(server._listen_probe(port))
+            probe = asyncio.create_task(supervise_mod.listen_probe(port))
             await asyncio.sleep(0)  # the probe's thread is under way
             time.sleep(0.5)  # a loop-side evaluation, longer than the budget
             return await probe
 
         assert asyncio.run(stalled()) is True
-    assert asyncio.run(server._listen_probe(port)) is False
+    assert asyncio.run(supervise_mod.listen_probe(port)) is False
 
 
 def test_rebind_refused_by_a_foreign_listener_is_a_death(tmp_path, monkeypatch):
@@ -622,13 +625,13 @@ def test_rebind_refused_by_a_foreign_listener_is_a_death(tmp_path, monkeypatch):
             runner = web.AppRunner(server.build_app(), access_log=None)
             await runner.setup()
             try:
-                return await server._run_listen(runner, port)
+                return await server.liveness.run_listen(runner, port)
             finally:
                 await runner.cleanup()
 
         assert asyncio.run(go()) is True  # died at birth: retry later
-    assert server._site is None and server.listen_rearmed == 0
-    assert server.listen_dead is not None and "re-bind failed" in server.listen_dead["message"]
+    assert server.liveness.site is None and server.liveness.listen_rearmed == 0
+    assert server.liveness.listen_dead is not None and "re-bind failed" in server.liveness.listen_dead["message"]
     assert [m["type"] for m in sent if m["type"].startswith("listen_")] == ["listen_dead"]
 
 
@@ -676,7 +679,7 @@ def test_status_api_reports_root_project_and_watch(tmp_path, monkeypatch):
         "listen", "listen_rearmed",
     }
     assert body["listen"] == "alive" and body["listen_rearmed"] == 0
-    asyncio.run(server._mark_watch_dead(RuntimeError("gone")))
+    asyncio.run(server.liveness.mark_watch_dead(RuntimeError("gone")))
     body = json.loads(asyncio.run(server.status_api(_Request({}, method="GET"))).body)
     assert body["watch"] == "dead"
     resp = asyncio.run(server.status_api(
@@ -700,7 +703,7 @@ def test_snapshot_replays_watch_dead(tmp_path, monkeypatch):
     server = _ws_server(tmp_path, monkeypatch)
     asyncio.run(server._reload_and_broadcast())
     _capture_broadcasts(server, monkeypatch)
-    asyncio.run(server._mark_watch_dead(RuntimeError("gone")))
+    asyncio.run(server.liveness.mark_watch_dead(RuntimeError("gone")))
     stub = _Stub()
     asyncio.run(server._send_snapshot(stub))
     types = [json.loads(t)["type"] for t in stub.sent]
@@ -732,8 +735,8 @@ def test_snapshot_never_replays_listen_dead(tmp_path, monkeypatch):
     server = _ws_server(tmp_path, monkeypatch)
     asyncio.run(server._reload_and_broadcast())
     sent = _capture_broadcasts(server, monkeypatch)
-    asyncio.run(server._mark_listen_dead("the listening socket is closed"))
-    asyncio.run(server._mark_watch_dead(RuntimeError("gone")))
+    asyncio.run(server.liveness.mark_listen_dead("the listening socket is closed"))
+    asyncio.run(server.liveness.mark_watch_dead(RuntimeError("gone")))
     # Both outages were told to the tabs connected at the time.
     assert [m["type"] for m in sent] == ["listen_dead", "watch_dead"]
     fake = _FakeWS()
@@ -744,7 +747,7 @@ def test_snapshot_never_replays_listen_dead(tmp_path, monkeypatch):
     assert "listen_dead" not in types
     # The omission is the snapshot's, not a server-side clear: the
     # outage stays marked until the listener re-arms.
-    assert server.listen_dead is not None
+    assert server.liveness.listen_dead is not None
 
 
 def test_asset_updated_carries_project_identity(tmp_path, monkeypatch):
@@ -886,7 +889,7 @@ def test_screenshot_and_pins_admit_a_late_project(tmp_path, monkeypatch):
     _add_project(tmp_path / "ws", "gamma")
     status, payload = _post_screenshot(server, {"project": "gamma"})
     assert status == 503 and payload["error"]["code"] == "no_viewer"  # resolved
-    resp = asyncio.run(server.pins_api(_Request({}, method="GET", query={"project": "gamma"})))
+    resp = asyncio.run(server.pinboard.api(_Request({}, method="GET", query={"project": "gamma"})))
     assert json.loads(resp.body) == {"project": "gamma", "displayed": "alpha", "pins": []}
     assert server.workspace.projects == ("alpha", "beta", "gamma")
 
@@ -1480,16 +1483,16 @@ def test_pins_answer_only_for_the_displayed_project(tmp_path, monkeypatch):
     rather than resolved against the displayed asset."""
     server = _ws_server(tmp_path, monkeypatch)
     asyncio.run(server._reload_and_broadcast(trigger="startup"))
-    resp = asyncio.run(server.pins_api(_Request({}, method="GET", query={"project": "beta"})))
+    resp = asyncio.run(server.pinboard.api(_Request({}, method="GET", query={"project": "beta"})))
     assert json.loads(resp.body) == {"project": "beta", "displayed": "alpha", "pins": []}
-    resp = asyncio.run(server.pins_api(_Request({"project": "beta", "output": "main", "face": 0})))
+    resp = asyncio.run(server.pinboard.api(_Request({"project": "beta", "output": "main", "face": 0})))
     assert resp.status == 409
     assert json.loads(resp.body)["error"]["code"] == "not_displayed"
-    resp = asyncio.run(server.pins_api(_Request({}, method="DELETE", query={"project": "beta"})))
+    resp = asyncio.run(server.pinboard.api(_Request({}, method="DELETE", query={"project": "beta"})))
     assert resp.status == 409
-    resp = asyncio.run(server.pins_api(_Request({}, method="GET", query={"project": "alpha"})))
+    resp = asyncio.run(server.pinboard.api(_Request({}, method="GET", query={"project": "alpha"})))
     assert json.loads(resp.body)["project"] == "alpha" and "displayed" not in json.loads(resp.body)
-    resp = asyncio.run(server.pins_api(_Request({}, method="GET", query={"project": "zeta"})))
+    resp = asyncio.run(server.pinboard.api(_Request({}, method="GET", query={"project": "zeta"})))
     assert resp.status == 400 and json.loads(resp.body)["error"]["code"] == "unknown_project"
 
 
@@ -2352,7 +2355,7 @@ def test_select_pin_resolves_and_broadcasts(tmp_path, monkeypatch):
     sent = _capture_broadcasts(server, monkeypatch)
     ws = _StubWS()
     server.clients[ws] = ClientState()
-    asyncio.run(server._select(ws, {
+    asyncio.run(server.pinboard.select(ws, {
         "type": "select", "action": "pin", "output": "main", "face": 4,
         "position": [0.1, 1.0, 0.2],
     }))
@@ -2381,19 +2384,19 @@ def test_select_pin_instanced_requires_instance(tmp_path, monkeypatch):
     sent = _capture_broadcasts(server, monkeypatch)
     ws = _StubWS()
     server.clients[ws] = ClientState()
-    asyncio.run(server._select(ws, {
+    asyncio.run(server.pinboard.select(ws, {
         "type": "select", "action": "pin", "output": "row", "face": 0,
     }))
-    assert server.pins == []
+    assert server.pinboard.pins == []
     assert [m for m in sent if m["type"] == "pins"] == []
     err = ws.messages()[-1]
     assert err["type"] == "asset_error"
     assert err["error"]["code"] == "missing_instance"
-    asyncio.run(server._select(ws, {
+    asyncio.run(server.pinboard.select(ws, {
         "type": "select", "action": "pin", "output": "row", "face": 0,
         "instance": 2,
     }))
-    assert server.pins[-1]["instance"] == 2
+    assert server.pinboard.pins[-1]["instance"] == 2
 
 
 def test_select_errors_answer_the_pointing_client(tmp_path, monkeypatch):
@@ -2413,9 +2416,9 @@ def test_select_errors_answer_the_pointing_client(tmp_path, monkeypatch):
         ({"action": "warp"}, "select_invalid"),
     ]
     for data, code in cases:
-        asyncio.run(server._select(ws, {"type": "select", **data}))
+        asyncio.run(server.pinboard.select(ws, {"type": "select", **data}))
         assert ws.messages()[-1]["error"]["code"] == code, data
-    assert server.pins == []
+    assert server.pinboard.pins == []
     assert [m for m in sent if m["type"] == "pins"] == []
 
 
@@ -2428,19 +2431,19 @@ def test_select_replace_is_atomic_sole_selection(tmp_path, monkeypatch):
     sent = _capture_broadcasts(server, monkeypatch)
     ws = _StubWS()
     server.clients[ws] = ClientState()
-    asyncio.run(server._select(ws, {
+    asyncio.run(server.pinboard.select(ws, {
         "type": "select", "action": "pin", "output": "main", "face": 0}))
-    asyncio.run(server._select(ws, {
+    asyncio.run(server.pinboard.select(ws, {
         "type": "select", "action": "pin", "output": "main", "face": 2}))
     before = len(sent)
-    asyncio.run(server._select(ws, {
+    asyncio.run(server.pinboard.select(ws, {
         "type": "select", "action": "replace", "output": "main", "face": 4}))
-    assert [p["face"] for p in server.pins] == [4]
+    assert [p["face"] for p in server.pinboard.pins] == [4]
     replace_msgs = [m for m in sent[before:] if m["type"] == "pins"]
     assert len(replace_msgs) == 1  # one atomic mutation, one broadcast
-    asyncio.run(server._select(ws, {
+    asyncio.run(server.pinboard.select(ws, {
         "type": "select", "action": "replace", "output": "nope", "face": 0}))
-    assert [p["face"] for p in server.pins] == [4]  # failure wiped nothing
+    assert [p["face"] for p in server.pinboard.pins] == [4]  # failure wiped nothing
     assert ws.messages()[-1]["error"]["code"] == "unknown_output"
 
 
@@ -2464,7 +2467,7 @@ def test_pin_hash_matches_server_revision_with_refs(tmp_path, monkeypatch):
 """, encoding="utf-8")
     server = MoraineServer(proj / "proj.mora")
     asyncio.run(server._reload_and_broadcast(trigger="startup"))
-    pin = asyncio.run(server._add_pin("local", face=0, source="viewer"))
+    pin = asyncio.run(server.pinboard.add("local", face=0, source="viewer"))
     assert pin["asset_hash"] == server.asset_hash
 
 
@@ -2479,7 +2482,7 @@ def test_pin_resolves_against_the_held_file_state(tmp_path, monkeypatch):
         raise AssertionError("a pin must not rebuild the asset")
 
     monkeypatch.setattr(server, "_open", no_open)
-    pin = asyncio.run(server._add_pin("main", face=4, source="viewer"))
+    pin = asyncio.run(server.pinboard.add("main", face=4, source="viewer"))
     assert pin["output"] == "main" and pin["groups"] == ["top"]
     assert pin["asset_hash"] == server.asset_hash
 
@@ -2499,7 +2502,7 @@ def test_pin_rebuilds_when_the_held_record_is_evicted(tmp_path, monkeypatch):
     monkeypatch.setattr(
         server, "_open", lambda *a, **k: opens.append(a) or real_open(*a, **k)
     )
-    pin = asyncio.run(server._add_pin("main", face=4, source="viewer"))
+    pin = asyncio.run(server.pinboard.add("main", face=4, source="viewer"))
     assert pin["groups"] == ["top"] and len(opens) == 1
 
 
@@ -2517,7 +2520,7 @@ def test_pin_after_a_re_root_never_reads_the_old_project(tmp_path, monkeypatch):
     monkeypatch.setattr(
         server, "_open", lambda *a, **k: opens.append(a) or real_open(*a, **k)
     )
-    pin = asyncio.run(server._add_pin("main", face=0, source="viewer"))
+    pin = asyncio.run(server.pinboard.add("main", face=0, source="viewer"))
     assert len(opens) == 1
     # Face 0 is an x-facing side: beta's box spans 2 m along x.
     assert abs(pin["face_center"][0]) == pytest.approx(1.0)
@@ -2529,11 +2532,11 @@ def test_pins_cap_evicts_fifo(tmp_path, monkeypatch):
     (DESIGN 7.2)."""
     from moraine3d.app import server as server_mod
 
-    monkeypatch.setattr(server_mod, "_PINS_MAX", 3)
+    monkeypatch.setattr(pins_mod, "_PINS_MAX", 3)
     server = _pin_server(tmp_path, monkeypatch)
     for _ in range(4):
-        asyncio.run(server._add_pin("main", face=4, source="viewer"))
-    assert [p["id"] for p in server.pins] == [2, 3, 4]
+        asyncio.run(server.pinboard.add("main", face=4, source="viewer"))
+    assert [p["id"] for p in server.pinboard.pins] == [2, 3, 4]
 
 
 def test_pins_survive_reload_die_on_set_asset(tmp_path, monkeypatch):
@@ -2545,12 +2548,12 @@ def test_pins_survive_reload_die_on_set_asset(tmp_path, monkeypatch):
     server = _ws_server(tmp_path, monkeypatch)
     asyncio.run(server._reload_and_broadcast(trigger="startup"))
     sent = _capture_broadcasts(server, monkeypatch)
-    asyncio.run(server._add_pin("main", face=0, source="viewer"))
-    placed_hash = server.pins[0]["asset_hash"]
+    asyncio.run(server.pinboard.add("main", face=0, source="viewer"))
+    placed_hash = server.pinboard.pins[0]["asset_hash"]
     asyncio.run(server._reload_and_broadcast(drop_overrides=True))
-    assert len(server.pins) == 1 and server.pins[0]["asset_hash"] == placed_hash
+    assert len(server.pinboard.pins) == 1 and server.pinboard.pins[0]["asset_hash"] == placed_hash
     asyncio.run(server._set_asset({"type": "set_asset", "project": "beta"}))
-    assert server.pins == []
+    assert server.pinboard.pins == []
     empty = [m for m in sent if m["type"] == "pins"][-1]
     assert empty["pins"] == [] and empty["project"] == "beta"
 
@@ -2564,7 +2567,7 @@ def test_snapshot_replays_pins_after_state_pair(tmp_path, monkeypatch):
     stub = _StubWS()
     asyncio.run(server._send_snapshot(stub))
     assert [m["type"] for m in stub.messages()] == ["asset_updated", "param_schema"]
-    asyncio.run(server._add_pin("main", face=4, source="viewer"))
+    asyncio.run(server.pinboard.add("main", face=4, source="viewer"))
     late = _StubWS()
     asyncio.run(server._send_snapshot(late))
     assert [m["type"] for m in late.messages()] == [
@@ -2581,7 +2584,7 @@ def test_predicate_pin_resolves_to_weighted_centroid(tmp_path, monkeypatch):
     from moraine3d.errors import MoraineError
 
     server = _pin_server(tmp_path, monkeypatch)
-    pin = asyncio.run(server._add_pin(
+    pin = asyncio.run(server.pinboard.add(
         "main", predicate={"normal_y": {"gt": 0.9}}, source="api"
     ))
     assert pin["source"] == "api"
@@ -2590,9 +2593,9 @@ def test_predicate_pin_resolves_to_weighted_centroid(tmp_path, monkeypatch):
     assert pin["position"][1] == 1.0  # the 2 m box's top plane
     assert abs(pin["position"][0]) < 1e-6 and abs(pin["position"][2]) < 1e-6
     with pytest.raises(MoraineError) as exc:
-        asyncio.run(server._add_pin("main", predicate={"area": {"lt": 0.0}}, source="api"))
+        asyncio.run(server.pinboard.add("main", predicate={"area": {"lt": 0.0}}, source="api"))
     assert exc.value.code == "empty_selection"
-    assert len(server.pins) == 1
+    assert len(server.pinboard.pins) == 1
 
 
 def test_pins_api_roundtrip(tmp_path, monkeypatch):
@@ -2603,11 +2606,11 @@ def test_pins_api_roundtrip(tmp_path, monkeypatch):
     server = _pin_server(tmp_path, monkeypatch)
     sent = _capture_broadcasts(server, monkeypatch)
 
-    resp = asyncio.run(server.pins_api(_Request({}, method="GET")))
+    resp = asyncio.run(server.pinboard.api(_Request({}, method="GET")))
     assert resp.status == 200
     assert json.loads(resp.body)["pins"] == []
 
-    resp = asyncio.run(server.pins_api(_Request(
+    resp = asyncio.run(server.pinboard.api(_Request(
         {"output": "main", "predicate": {"normal_y": {"gt": 0.9}}}
     )))
     assert resp.status == 200
@@ -2620,24 +2623,24 @@ def test_pins_api_roundtrip(tmp_path, monkeypatch):
     broadcast = [m for m in sent if m["type"] == "pins"][-1]
     assert broadcast["pins"][0]["faces"] == [4, 5]
 
-    resp = asyncio.run(server.pins_api(_Request({"output": "main", "face": 4})))
+    resp = asyncio.run(server.pinboard.api(_Request({"output": "main", "face": 4})))
     assert resp.status == 200
     face_pin = json.loads(resp.body)["pin"]
     assert face_pin["groups"] == ["top"] and face_pin["face"] == 4
 
-    report = json.loads(asyncio.run(server.pins_api(_Request({}, method="GET"))).body)
+    report = json.loads(asyncio.run(server.pinboard.api(_Request({}, method="GET"))).body)
     assert [p["id"] for p in report["pins"]] == [1, 2]
     assert all("faces" not in p for p in report["pins"])
     assert report["project"] == server.project
 
-    resp = asyncio.run(server.pins_api(
+    resp = asyncio.run(server.pinboard.api(
         _Request({}, method="DELETE", query={"id": "1"})
     ))
     assert json.loads(resp.body) == {"cleared": 1}
-    assert [p["id"] for p in server.pins] == [2]
-    resp = asyncio.run(server.pins_api(_Request({}, method="DELETE")))
+    assert [p["id"] for p in server.pinboard.pins] == [2]
+    resp = asyncio.run(server.pinboard.api(_Request({}, method="DELETE")))
     assert json.loads(resp.body) == {"cleared": 1}
-    assert server.pins == []
+    assert server.pinboard.pins == []
     assert [m for m in sent if m["type"] == "pins"]  # mutations broadcast
 
 
@@ -2655,20 +2658,20 @@ def test_pins_api_rejects_bad_requests(tmp_path, monkeypatch):
         ({"output": "main", "predicate": {"bogus": {"gt": 0}}}, "bad_predicate"),
     ]
     for body, code in cases:
-        resp = asyncio.run(server.pins_api(_Request(body)))
+        resp = asyncio.run(server.pinboard.api(_Request(body)))
         assert resp.status == 400, body
         assert json.loads(resp.body)["error"]["code"] == code, body
-    resp = asyncio.run(server.pins_api(
+    resp = asyncio.run(server.pinboard.api(
         _Request({}, method="DELETE", query={"id": "9"})
     ))
     assert resp.status == 400
     assert json.loads(resp.body)["error"]["code"] == "unknown_pin"
-    resp = asyncio.run(server.pins_api(_Request(
+    resp = asyncio.run(server.pinboard.api(_Request(
         {"output": "main", "face": 4},
         headers={"Origin": "http://evil.example"},
     )))
     assert resp.status == 403
-    assert server.pins == []
+    assert server.pinboard.pins == []
 
 
 def test_reload_drops_every_clients_overlay(tmp_path, monkeypatch):
@@ -2761,7 +2764,7 @@ def test_screenshot_endpoint_checks_origin(tmp_path):
         "http://evil.example", "http://localhost:3000", "http://127.0.0.1:8643",
         "https://localhost:8642", "http://localhost", "null", "http://localhost:x",
     ):
-        resp = asyncio.run(server.screenshot(
+        resp = asyncio.run(server.shots.handle(
             _Request({"view": "iso"}, headers={"Origin": origin})
         ))
         assert resp.status == 403, origin
@@ -2770,18 +2773,18 @@ def test_screenshot_endpoint_checks_origin(tmp_path):
         {}, {"Origin": "http://127.0.0.1:8642"}, {"Origin": "http://localhost:8642"},
         {"Origin": "http://[::1]:8642"},
     ):
-        resp = asyncio.run(server.screenshot(_Request({"view": "iso"}, headers=headers)))
+        resp = asyncio.run(server.shots.handle(_Request({"view": "iso"}, headers=headers)))
         assert resp.status == 503, headers  # reached the no_viewer gate
     # A port-less Origin is the scheme's default port: admitted only when
     # that is the bound port.
     server.port = 80
-    resp = asyncio.run(server.screenshot(
+    resp = asyncio.run(server.shots.handle(
         _Request({"view": "iso"}, headers={"Origin": "http://localhost"})
     ))
     assert resp.status == 503
     # Unbound (no port yet) admits no browser page.
     server.port = None
-    resp = asyncio.run(server.screenshot(
+    resp = asyncio.run(server.shots.handle(
         _Request({"view": "iso"}, headers={"Origin": "http://localhost:8642"})
     ))
     assert resp.status == 403
@@ -2878,7 +2881,7 @@ def test_screenshot_non_utf8_body_is_not_a_crash(tmp_path):
         async def json(self):
             raise UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
 
-    resp = asyncio.run(_server(tmp_path).screenshot(_BadBody({})))
+    resp = asyncio.run(_server(tmp_path).shots.handle(_BadBody({})))
     assert resp.status == 503
     assert json.loads(resp.body)["error"]["code"] == "no_viewer"
 
@@ -2952,9 +2955,9 @@ def test_timeline_payload_is_the_cli_reports_session(tmp_path, monkeypatch):
         summary={"outputs": 1, "failed_outputs": 0, "failed_checks": [],
                  "asserts_failed": 0, "budgets_failed": 0, "warnings": 0},
     )
-    asyncio.run(server._refresh_timeline())
+    asyncio.run(server.timeline.refresh())
     assert [m["type"] for m in sent] == ["timeline"]
-    payload = server.timeline_payload
+    payload = server.timeline.payload
     report = session_mod.summarize(
         session_mod.read_events(session_mod.log_dir()), server.watch_root,
         last=1,
@@ -2973,8 +2976,8 @@ def test_timeline_absent_when_logging_off(tmp_path, monkeypatch):
     monkeypatch.setenv(session_mod.LOG_DIR_ENV, "")
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
-    asyncio.run(server._refresh_timeline())
-    assert server.timeline_payload is None
+    asyncio.run(server.timeline.refresh())
+    assert server.timeline.payload is None
     assert sent == []
 
 
@@ -2985,12 +2988,12 @@ def test_timeline_rebroadcast_deduped(tmp_path, monkeypatch):
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
     session_mod.record("serve_start", root=str(server.watch_root), port=8642)
-    asyncio.run(server._refresh_timeline())
+    asyncio.run(server.timeline.refresh())
     session_mod.record(
         "command", cmd="stats", ok=True, ms=1, out_bytes=10,
         root=str(tmp_path) + "-elsewhere",
     )
-    asyncio.run(server._refresh_timeline())
+    asyncio.run(server.timeline.refresh())
     assert len([m for m in sent if m["type"] == "timeline"]) == 1
 
 
@@ -3001,13 +3004,13 @@ def test_timeline_replayed_in_snapshot(tmp_path):
     server = _server(tmp_path)
     server.asset_payload = {"type": "asset_updated"}
     server.param_payload = {"type": "param_schema"}
-    server.timeline_payload = {"type": "timeline", "root": "r", "session": {}}
+    server.timeline.payload = {"type": "timeline", "root": "r", "session": {}}
     ws = _StubWS()
     asyncio.run(server._send_snapshot(ws))
     assert [m["type"] for m in ws.messages()] == [
         "asset_updated", "param_schema", "timeline",
     ]
-    server.timeline_payload = None
+    server.timeline.payload = None
     ws2 = _StubWS()
     asyncio.run(server._send_snapshot(ws2))
     assert "timeline" not in [m["type"] for m in ws2.messages()]
@@ -3020,8 +3023,8 @@ def test_timeline_watch_death_marks_stale(tmp_path, monkeypatch):
     stale economy (DESIGN 7.2 ``timeline``)."""
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
-    server.timeline_payload = {"type": "timeline", "root": "r", "session": {}}
-    asyncio.run(server._mark_timeline_stale("boom"))
+    server.timeline.payload = {"type": "timeline", "root": "r", "session": {}}
+    asyncio.run(server.timeline.mark_stale("boom"))
     assert sent[-1]["type"] == "timeline" and sent[-1]["stale"] is True
     ws = _StubWS()
     asyncio.run(server._send_snapshot(ws))
@@ -3035,8 +3038,8 @@ def test_stale_mark_without_payload_sends_nothing(tmp_path, monkeypatch):
     ``timeline``: nothing is sent)."""
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
-    asyncio.run(server._mark_timeline_stale("boom"))
-    assert server.timeline_payload is None
+    asyncio.run(server.timeline.mark_stale("boom"))
+    assert server.timeline.payload is None
     assert sent == []
 
 
@@ -3047,12 +3050,12 @@ def test_timeline_marks_stale_when_the_session_vanishes(tmp_path, monkeypatch):
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
     session_mod.record("serve_start", root=str(server.watch_root), port=8642)
-    asyncio.run(server._refresh_timeline())
-    assert server.timeline_payload is not None
+    asyncio.run(server.timeline.refresh())
+    assert server.timeline.payload is not None
     for f in session_mod.log_dir().glob("*.jsonl"):
         f.unlink()
-    asyncio.run(server._refresh_timeline())
-    assert server.timeline_payload["stale"] is True
+    asyncio.run(server.timeline.refresh())
+    assert server.timeline.payload["stale"] is True
     assert sent[-1]["stale"] is True
 
 
@@ -3061,8 +3064,8 @@ def test_watch_log_returns_when_logging_is_off(tmp_path, monkeypatch):
     ``timeline``: absence means logging is off)."""
     monkeypatch.setenv(session_mod.LOG_DIR_ENV, "")
     server = _server(tmp_path)
-    asyncio.run(server._watch_log(None))
-    assert server.timeline_payload is None
+    asyncio.run(server.timeline.watch(None))
+    assert server.timeline.payload is None
 
 
 def test_watch_log_waits_for_a_late_log_directory(tmp_path, monkeypatch):
@@ -3071,16 +3074,16 @@ def test_watch_log_waits_for_a_late_log_directory(tmp_path, monkeypatch):
     the panel dead for the server's lifetime (DESIGN 7.2
     ``timeline``)."""
     server = _server(tmp_path)
-    monkeypatch.setattr(server_mod, "_LOG_DIR_RETRY_S", 0.01)
+    monkeypatch.setattr(timeline_mod, "_LOG_DIR_RETRY_S", 0.01)
     sent = _capture_broadcasts(server, monkeypatch)
 
     async def go():
-        task = asyncio.ensure_future(server._watch_log(None))
+        task = asyncio.ensure_future(server.timeline.watch(None))
         await asyncio.sleep(0.05)
-        assert server.timeline_payload is None
+        assert server.timeline.payload is None
         session_mod.record("serve_start", root=str(server.watch_root), port=1)
         for _ in range(200):
-            if server.timeline_payload is not None:
+            if server.timeline.payload is not None:
                 break
             await asyncio.sleep(0.02)
         task.cancel()
@@ -3090,7 +3093,7 @@ def test_watch_log_waits_for_a_late_log_directory(tmp_path, monkeypatch):
             pass
 
     asyncio.run(go())
-    assert server.timeline_payload is not None
+    assert server.timeline.payload is not None
     assert sent and sent[-1]["type"] == "timeline"
 
 
@@ -3145,7 +3148,7 @@ def test_pin_resolves_while_another_outputs_ref_dangles(tmp_path, monkeypatch):
     asyncio.run(server._reload_and_broadcast(trigger="startup"))
     (tmp_path / "proj" / "subassets" / "part.mora").unlink()
     asyncio.run(server._reload_and_broadcast())  # fails, keeps last good state
-    pin = asyncio.run(server._add_pin("local", face=0, source="viewer"))
+    pin = asyncio.run(server.pinboard.add("local", face=0, source="viewer"))
     assert pin["output"] == "local" and pin["asset_hash"]
 
 
@@ -3155,10 +3158,10 @@ def test_screenshot_result_with_unhashable_request_id_is_ignored(tmp_path, monke
     any other malformed field, not raised out of the message loop
     (DESIGN 7.2)."""
     server = _pin_server(tmp_path, monkeypatch)
-    server._deliver_screenshot_result(
+    server.shots.deliver(
         {"type": "screenshot_result", "request_id": ["x"]}
     )  # must not raise
-    assert server.pending_shots == {}
+    assert server.shots.pending == {}
 
 
 def test_watch_forever_keeps_backoff_across_a_late_death(tmp_path, monkeypatch):
@@ -3168,9 +3171,9 @@ def test_watch_forever_keeps_backoff_across_a_late_death(tmp_path, monkeypatch):
     resetting — no flapping every few seconds; a watch that held for
     the stable period resets it."""
     server = _server(tmp_path)
-    monkeypatch.setattr(server_mod, "_REARM_S", 0.01)
-    monkeypatch.setattr(server_mod, "_BIRTH_S", 0.02)
-    monkeypatch.setattr(server_mod, "_STABLE_S", 10.0)
+    monkeypatch.setattr(supervise_mod, "_REARM_S", 0.01)
+    monkeypatch.setattr(supervise_mod, "_BIRTH_S", 0.02)
+    monkeypatch.setattr(supervise_mod, "_STABLE_S", 10.0)
     sleeps: list[float] = []
     real_sleep = asyncio.sleep
 
@@ -3203,8 +3206,8 @@ def test_watch_forever_keeps_backoff_across_a_late_death(tmp_path, monkeypatch):
         raise asyncio.CancelledError()
         yield  # pragma: no cover
 
-    monkeypatch.setattr(server_mod, "awatch", flaky)
-    asyncio.run(server._watch_forever(
+    monkeypatch.setattr(supervise_mod, "awatch", flaky)
+    asyncio.run(supervise_mod.watch_forever(
         server.watch_root, noop, on_dead, on_alive, tag="t",
     ))
     assert events == ["dead", "alive", "dead", "alive"]
@@ -3224,13 +3227,13 @@ def test_timeline_stale_clears_when_the_log_watch_rearms(tmp_path, monkeypatch):
     async def refresh():
         refreshed.append(1)
 
-    monkeypatch.setattr(server, "_refresh_timeline", refresh)
-    server.timeline_payload = {"type": "timeline", "root": "r", "gap_minutes": 30,
+    monkeypatch.setattr(server.timeline, "refresh", refresh)
+    server.timeline.payload = {"type": "timeline", "root": "r", "gap_minutes": 30,
                                "session": {}}
-    asyncio.run(server._mark_timeline_stale("gone"))
+    asyncio.run(server.timeline.mark_stale("gone"))
     assert sent[-1]["stale"] is True
-    asyncio.run(server._mark_timeline_fresh())
-    assert "stale" not in sent[-1] and "stale" not in server.timeline_payload
+    asyncio.run(server.timeline.mark_fresh())
+    assert "stale" not in sent[-1] and "stale" not in server.timeline.payload
     assert refreshed == [1]
 
 
@@ -3361,17 +3364,17 @@ def test_channels_refuse_a_request_sent_for_another_root(tmp_path, monkeypatch):
     server = _ws_server(tmp_path, monkeypatch)
     asyncio.run(server._reload_and_broadcast(trigger="startup"))
     other = {ROOT_HEADER: urllib.parse.quote(str(tmp_path / "elsewhere"))}
-    resp = asyncio.run(server.screenshot(_Request({"project": "alpha"}, headers=other)))
+    resp = asyncio.run(server.shots.handle(_Request({"project": "alpha"}, headers=other)))
     payload = json.loads(resp.body)
     assert resp.status == 400 and payload["error"]["code"] == "wrong_workspace"
     assert payload["error"]["detail"]["serves"] == str(server.watch_root)
-    resp = asyncio.run(server.pins_api(
+    resp = asyncio.run(server.pinboard.api(
         _Request({}, method="GET", query={"project": "alpha"}, headers=other)
     ))
     assert resp.status == 400
     assert json.loads(resp.body)["error"]["code"] == "wrong_workspace"
     own = {ROOT_HEADER: urllib.parse.quote(str(tmp_path / "ws"))}
-    resp = asyncio.run(server.pins_api(
+    resp = asyncio.run(server.pinboard.api(
         _Request({}, method="GET", query={"project": "alpha"}, headers=own)
     ))
     assert resp.status == 200
