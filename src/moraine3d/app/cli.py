@@ -1313,7 +1313,7 @@ def build_parser() -> argparse.ArgumentParser:
     # output is escaped (json.dumps), but its consumers re-print the text
     # on the same console. Pinned by test_every_help_page_is_ascii
     # (tests/test_cli.py) and test_runtime_strings_are_ascii
-    # (tests/test_hardening.py).
+    # (tests/test_package_text.py).
     status_port_help = ("port of a running serve process whose file-watch "
                         "liveness the report carries under 'serve' (default: "
                         "%(default)s); no server on the port, no key")

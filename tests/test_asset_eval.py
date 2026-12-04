@@ -1,4 +1,5 @@
-"""Asset loading, validation, determinism, and cache behavior."""
+"""Asset loading, validation, determinism, cache behavior, and what an
+evaluation leaves unevaluated."""
 
 import json
 import pathlib
@@ -10,7 +11,8 @@ from moraine3d.core import sources as sources_mod
 from moraine3d.errors import MoraineError, AssetError
 from moraine3d.ops import box
 from support import flatten
-from support.engine import evaluate_asset
+from support.engine import evaluate_asset, evaluate_records, Evaluation
+from support.ir import _asset, BOX
 
 ASSET = """{
 "build_version": "fixture",
@@ -546,3 +548,56 @@ def test_the_ir_writer_is_atomic_and_cleans_its_temp(tmp_path):
         asset_mod.write_text(bad, asset_mod.dumps(sc))
     assert exc.value.code == "asset_unwritable"
     assert not list(tmp_path.rglob("*.tmp*"))
+
+
+def test_time_root_key_refused_with_hint():
+    """DESIGN 4.1: `time` is a reserved name, not a root key - a file
+    still carrying the line is refused, and the error says to delete it."""
+    text = (
+        f'{{"build_version": "fixture", "time": 0.0, "nodes": '
+        f'[{json.dumps(BOX)}], "outputs": {{"o": "bx01"}}}}'
+    )
+    with pytest.raises(AssetError) as exc:
+        asset_mod.loads(text)
+    assert exc.value.code == "bad_root"
+    assert "'time' is a reserved name" in str(exc.value)
+
+
+@pytest.mark.parametrize("name", ["bad/name", "bad name", "1bad", "..", "über"])
+def test_output_name_charset_rejected(name):
+    with pytest.raises(AssetError) as exc:
+        _asset([BOX], {name: "bx01"})
+    assert exc.value.code == "bad_output_name"
+
+
+def test_output_name_case_collision_rejected():
+    with pytest.raises(AssetError) as exc:
+        _asset([BOX], {"Main": "bx01", "main": "bx01"})
+    assert exc.value.code == "output_name_collision"
+
+
+def test_records_do_not_materialize_glbs(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(cache))
+    sc = _asset([BOX], {"o": "bx01"})
+    records = evaluate_records(sc)
+    assert records["o"].stats["verts"] == 24
+    assert not list(cache.glob("*.glb"))
+
+
+def test_eval_only_output_skips_others(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(cache))
+    sc = _asset(
+        [
+            BOX,
+            # A second output whose op would fail loudly if evaluated.
+            {"id": "bad1", "op": "extrude", "inputs": ["bx01"], "params": {"distance": -1.0}},
+        ],
+        {"good": "bx01", "bad": "bad1"},
+    )
+    r = evaluate_asset(sc, only="good")
+    assert list(r) == ["good"]
+    with pytest.raises(AssetError) as exc:
+        Evaluation(sc).records(only="nope")
+    assert exc.value.code == "unknown_output"

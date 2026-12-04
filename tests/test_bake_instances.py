@@ -14,7 +14,7 @@ from moraine3d.ops import (
     transform,
     unwrap,
 )
-from tests.test_ops_v1 import volume, watertight
+from support.meshes import volume, watertight
 
 
 def _row_of_boxes(count=3, step=2.0):

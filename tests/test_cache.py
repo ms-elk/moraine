@@ -1,7 +1,8 @@
-"""Cache size management: LRU eviction, freshness guard, deletion safety
-(DESIGN 4.5). Instrumentation counters are covered in
-test_asset_eval / test_cli; this file pins the eviction engine."""
+"""The cache (DESIGN 4.5): LRU eviction, the freshness guard, deletion
+safety, self-healing records, and atomic writes. Instrumentation
+counters are covered in test_asset_eval / test_cli."""
 
+import json
 import os
 import re
 import threading
@@ -14,6 +15,8 @@ from conftest import SRC_ROOT, package_sources
 from moraine3d.cache import store as cache
 from moraine3d.core import atomic, paths
 from moraine3d.errors import MoraineError
+from support.engine import evaluate_asset, evaluate_records
+from support.ir import _asset, BOX
 
 NOW = time.time()
 
@@ -1488,3 +1491,167 @@ def test_stream_function_is_pinned():
     # Each of seed, node id and index moves the stream.
     assert int(rand.stream_u64(8, "sc01", 0)) != int(got[0])
     assert int(rand.stream_u64(7, "sc02", 0)) != int(got[0])
+
+
+def test_cache_corruption_self_heals(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(cache))
+    sc = _asset([BOX], {"o": "bx01"})
+    evaluate_records(sc)
+    npz = next(cache.glob("*.npz"))
+    npz.write_bytes(b"not a zip")
+    # Cache hit reads stats from meta; the corrupt value is hit on load.
+    rec = evaluate_records(sc)["o"]
+    with pytest.raises(MoraineError) as exc:
+        rec.value()
+    assert exc.value.code == "cache_corrupt"
+    assert not npz.exists()
+    # The record was removed, so the next run re-evaluates cleanly.
+    assert evaluate_records(sc)["o"].value().stats()["verts"] == 24
+
+
+def test_cache_meta_corruption_self_heals(tmp_path, monkeypatch):
+    # A corrupt meta.json must not surface as a raw JSONDecodeError, and
+    # the broken record pair must not survive to fail the next run too.
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(cache))
+    sc = _asset([BOX], {"o": "bx01"})
+    evaluate_records(sc)
+    meta = next(cache.glob("*.meta.json"))
+    meta.write_text("{not json", encoding="utf-8")
+    # Recovers within the same pass: the pair is dropped and re-evaluated.
+    assert evaluate_records(sc)["o"].stats["verts"] == 24
+    assert json.loads(meta.read_text(encoding="utf-8"))["stats"]["verts"] == 24
+
+
+def test_cache_dir_unwritable_is_actionable(tmp_path, monkeypatch):
+    # An unusable cache location must not surface as a raw OSError
+    # traceback: the error names the fix.
+    from moraine3d.core.paths import cache_dir
+
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("file where the cache dir should go")
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(blocker))
+    with pytest.raises(MoraineError) as exc:
+        cache_dir()
+    assert exc.value.code == "cache_unwritable"
+    assert "MORAINE_CACHE_DIR" in exc.value.message
+
+
+def test_glb_filename_carries_writer_version(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(cache))
+    sc = _asset([BOX], {"o": "bx01"})
+    r = evaluate_asset(sc)
+    from moraine3d.core.glb import GLB_VERSION
+
+    assert r["o"]["glb_file"].endswith(f"-g{GLB_VERSION}-o.glb")
+    assert (cache / r["o"]["glb_file"]).is_file()
+
+
+def test_write_atomic_lost_rename_benign_only_for_cache_paths(tmp_path, monkeypatch):
+    """Concurrent writers of the same key produce identical bytes, so a
+    Windows open-file lock on the destination (PermissionError from
+    os.replace) is a benign lost race for content-addressed cache names.
+    Without a destination it is a cache that refuses writes
+    (cache_unwritable, naming MORAINE_CACHE_DIR). Export paths are not
+    content-addressed (same name, new bytes): there the lock is a loud
+    export_locked failure that leaves no tmp behind in the export dir."""
+    from moraine3d.cache.records import write_atomic
+    from moraine3d.core.paths import cache_dir
+    from moraine3d.engine.export import _write_out
+
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
+    cdir = cache_dir()
+    cdir.mkdir(parents=True, exist_ok=True)
+
+    def deny(src, dst):
+        raise PermissionError(13, "held open by another process")
+
+    monkeypatch.setattr("moraine3d.core.atomic.os.replace", deny)
+
+    # Cache path, destination exists: the lost rename is benign and the
+    # temp file is cleaned up (through the deletion choke point).
+    dest = cdir / ("0" * 24 + ".npz")
+    real_replace_bytes = b"already-written identical bytes"
+    dest.write_bytes(real_replace_bytes)
+    write_atomic(dest, b"same-key bytes")
+    assert dest.read_bytes() == real_replace_bytes
+    assert not list(cdir.glob("*.tmp*"))
+
+    # Cache path, destination missing: nothing to fall back on.
+    with pytest.raises(MoraineError) as exc:
+        write_atomic(cdir / ("1" * 24 + ".npz"), b"x")
+    assert exc.value.code == "cache_unwritable"
+    assert "MORAINE_CACHE_DIR" in exc.value.message
+    assert not list(cdir.glob("*.tmp*"))
+
+    # Non-content-addressed path (exports): always a loud failure, and
+    # the in-flight tmp never lingers next to the user's export.
+    exp = tmp_path / "asset.glb"
+    exp.write_bytes(b"old export")
+    with pytest.raises(MoraineError) as exc:
+        _write_out(exp, b"new export")
+    assert exc.value.code == "export_locked"
+    assert "asset.glb" in exc.value.message and "close it" in exc.value.message
+    assert exp.read_bytes() == b"old export"
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ["asset.glb"]
+
+
+def test_write_atomic_unwritable_cache_dir_is_actionable(tmp_path, monkeypatch):
+    """A cache dir that exists but refuses the write itself (ACL,
+    read-only mount, disk full) surfaces as cache_unwritable naming
+    MORAINE_CACHE_DIR — the same error as the mkdir probe — not a raw
+    OSError traceback."""
+    from moraine3d.cache.records import write_atomic
+    from moraine3d.core.paths import cache_dir
+
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
+    cdir = cache_dir()
+
+    def deny(self, data):
+        raise PermissionError(13, "access denied")
+
+    monkeypatch.setattr("pathlib.Path.write_bytes", deny)
+    with pytest.raises(MoraineError) as exc:
+        write_atomic(cdir / ("2" * 24 + ".npz"), b"x")
+    assert exc.value.code == "cache_unwritable"
+    assert "MORAINE_CACHE_DIR" in exc.value.message
+
+
+def test_write_atomic_reaped_tmp_is_cache_missing(tmp_path, monkeypatch):
+    """A record whose in-flight tmp vanished before the rename (a
+    concurrent full cache clear, which reaps tmp files without a
+    freshness guard) is the same race records.load_value names: cache_missing,
+    fix = re-run — never a raw FileNotFoundError."""
+    from moraine3d.cache.records import write_atomic
+    from moraine3d.core.paths import cache_dir
+
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
+    cdir = cache_dir()
+
+    def gone(src, dst):
+        raise FileNotFoundError(2, "tmp reaped")
+
+    monkeypatch.setattr("moraine3d.core.atomic.os.replace", gone)
+    with pytest.raises(MoraineError) as exc:
+        write_atomic(cdir / ("3" * 24 + ".npz"), b"x")
+    assert exc.value.code == "cache_missing"
+    assert "re-run" in exc.value.message
+
+
+def test_concurrent_clear_reported_as_missing_not_corrupt(tmp_path, monkeypatch):
+    """A record that vanishes between the hit check and the lazy load (a
+    concurrent `cache clear`, which has no freshness guard) is a normal
+    race, not corruption — the error names the actual cause and the fix
+    is a plain re-run."""
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
+    sc = _asset([BOX], {"main": "bx01"})
+    evaluate_records(sc)
+    rec = evaluate_records(sc)["main"]  # hit: the value loads lazily
+    for p in (tmp_path / "cache").glob("*.npz"):
+        p.unlink()  # what a concurrent clear does behind our back
+    with pytest.raises(MoraineError) as exc:
+        rec.value()
+    assert exc.value.code == "cache_missing"
+    assert "clear" in exc.value.message
