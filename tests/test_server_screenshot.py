@@ -5,17 +5,32 @@ round trip to the viewer, and the answer.
 import asyncio
 import base64
 import json
+import os
+import shutil
+import subprocess
+import time
+import urllib.error
+import urllib.request
+import zlib
+from pathlib import Path
 
+import pytest
+
+from conftest import SRC_ROOT
 from moraine3d.app import session as session_mod
 from moraine3d.app.server import ClientState, MoraineServer
 from support.servers import (
     _capture_broadcasts,
+    _OWN_GROUP,
     _PARAM_ASSET,
     _pin_server,
     _post_screenshot,
     _Request,
     _server,
+    _stop,
     _ws_server,
+    local_opener,
+    served,
 )
 
 
@@ -415,3 +430,89 @@ def test_a_shot_under_given_knob_values_leaves_the_file_state_alone(tmp_path, mo
     shots = [e for e in session_mod.read_events(tmp_path / "log")
              if e["event"] == "screenshot" and e["ok"]]
     assert [e.get("partial") for e in shots] == [None, True, True, None]
+
+
+_BROWSER_NAMES = (
+    "google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "chrome",
+)
+_BROWSER_PATHS = (
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+)
+
+
+def _browser() -> str | None:
+    """A Chrome or Chromium installed on this machine."""
+    for name in _BROWSER_NAMES:
+        found = shutil.which(name)
+        if found:
+            return found
+    return next((p for p in _BROWSER_PATHS if Path(p).is_file()), None)
+
+
+def _post_json(opener, url: str, body: dict) -> tuple[int, dict]:
+    req = urllib.request.Request(
+        url, data=json.dumps(body).encode("utf-8"), method="POST",
+        headers={"Content-Type": "application/json"},
+    )
+    try:
+        with opener.open(req, timeout=60) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def _png_values(png: bytes) -> int:
+    """How many distinct byte values a PNG's image data holds: a blank
+    frame holds a handful."""
+    data, at = b"", 8
+    while at < len(png):
+        size = int.from_bytes(png[at:at + 4], "big")
+        if png[at + 4:at + 8] == b"IDAT":
+            data += png[at + 8:at + 8 + size]
+        at += size + 12
+    return len(set(zlib.decompress(data)))
+
+
+def test_a_headless_browser_tab_shoots(tmp_path):
+    """DESIGN 7.1: a headless browser tab is a client like any other,
+    and it is how a host with no display shoots."""
+    browser = _browser()
+    if browser is None:
+        if os.environ.get("CI"):
+            pytest.fail("no Chrome or Chromium on a CI runner")
+        pytest.skip("no Chrome or Chromium on this machine")
+    project = tmp_path / "box"
+    project.mkdir()
+    shutil.copy(SRC_ROOT / "docs" / "examples" / "box" / "box.star", project)
+    opener = local_opener()
+    flags = [
+        "--headless=new", "--enable-unsafe-swiftshader",
+        f"--user-data-dir={tmp_path / 'profile'}",
+    ]
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        flags.append("--no-sandbox")
+    with served(project, tmp_path / "serve.log") as url:
+        tab = subprocess.Popen(
+            [browser, *flags, url],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **_OWN_GROUP,
+        )
+        try:
+            deadline = time.monotonic() + 90
+            while True:
+                status, answer = _post_json(
+                    opener, url + "api/screenshot", {"view": "iso", "size": [320, 240]},
+                )
+                waiting = status != 200 and answer["error"]["code"] == "no_viewer"
+                if not waiting or time.monotonic() > deadline:
+                    break
+                time.sleep(0.5)
+        finally:
+            _stop(tab)
+    assert status == 200, answer
+    png = base64.b64decode(answer["png"])
+    assert png.startswith(b"\x89PNG\r\n\x1a\n")
+    width, height = (int.from_bytes(png[at:at + 4], "big") for at in (16, 20))
+    assert (width, height) == (320, 240)
+    assert _png_values(png) > 16

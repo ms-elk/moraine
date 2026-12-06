@@ -15,8 +15,8 @@ starting over.
 This plugin installs or upgrades Moraine, scaffolds a workspace, and
 hands off to the authoring guide it ships.
 
-Moraine runs on Windows, or macOS on Apple silicon, with Python 3.12
-or later.
+Moraine runs on Windows, macOS on Apple silicon, or Linux on x86_64,
+with Python 3.12 or later.
 
 The project, its documentation, and its source are at
 [github.com/ms-elk/moraine](https://github.com/ms-elk/moraine).

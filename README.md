@@ -148,7 +148,8 @@ You need:
 - An AI coding agent that can edit files and run commands in a
   terminal, such as Claude Code or Codex.
   - Any such agent works, and Moraine itself calls no model.
-- Windows, or macOS on Apple silicon, with Python 3.12 or later.
+- Windows, macOS on Apple silicon, or Linux on x86_64, with Python 3.12
+  or later.
   - Every dependency ships as a binary wheel, so there is nothing to
     compile.
 

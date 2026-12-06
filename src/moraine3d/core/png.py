@@ -1,7 +1,7 @@
 """Minimal deterministic PNG encoder.
 
 Hand-rolled on stdlib ``zlib`` so texture export adds no dependency (the
-Windows+macOS-wheel rule, DESIGN 3). Output is 8-bit grayscale or RGB,
+binary-wheel rule, DESIGN 3). Output is 8-bit grayscale or RGB,
 filter type 0 on every row — byte-identical for identical pixels under
 one zlib version (the manifest records ``zlib`` alongside the kernels,
 the determinism boundary of DESIGN 4.4).

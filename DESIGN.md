@@ -4,7 +4,7 @@
 Moraine's design, updated with the implementation it governs.*
 
 **Authorship:** Designed with Claude, implemented by Claude via Claude Code.\
-**Platforms:** Windows and macOS (Apple silicon).
+**Platforms:** Windows, macOS (Apple silicon), and Linux (x86_64, glibc).
 
 ---
 
@@ -251,9 +251,10 @@ operator added.
   step (fast agentic loops). Performance-critical paths already live in
   C++ kernels. Escape hatch: any single hot operator may be rewritten in
   Rust (PyO3) or numba behind its stable signature.
-- **Dependency rule:** every dependency MUST ship binary wheels for Windows
-  and macOS (Apple silicon) on PyPI. This is what guarantees `pip
-  install` works without a compiler on both platforms. Intel macOS is
+- **Dependency rule:** every dependency MUST ship binary wheels for
+  Windows, macOS (Apple silicon), and Linux (x86_64, glibc) on PyPI.
+  This is what guarantees `pip install` works without a compiler on
+  every supported platform. Intel macOS is
   not a supported platform. The Starlark interpreter's wheels do not
   cover it, and Moraine maintains no interpreter of its own.
 - **Performance model:** the viewer renders cached meshes at 60 fps (GPU
@@ -738,7 +739,7 @@ which to read and diff the IR.
   (§4.5), so changing either function changes outputs and is a
   `KERNEL_VERSION` bump that rekeys every consumer.
 - Identical IR must produce identical meshes (bit-tolerant: within
-  float tolerance) across runs and across Windows/macOS.
+  float tolerance) across runs and across the supported platforms.
 - The build is a pure function of the recipe files, `params.json`,
   and the tool version. Identical inputs produce byte-identical IR,
   on every platform. Starlark guarantees the recipe side (§4.8),
@@ -2973,6 +2974,8 @@ retries immediately on becoming visible. `--no-open` suppresses the
 open, a host with no browser silently gets none, and the `viewer` log
 event (`opened` / `connected` / `unavailable`) tells the agent at
 serve time whether a human can see anything.
+A headless browser tab is a client like any other, and it is how a
+host with no display shoots: the agent starts one on the served URL.
 
 **Lighting and exposure.** One rig serves the interactive view and the
 screenshot scene alike: hemisphere, key and fill lights, and a neutral

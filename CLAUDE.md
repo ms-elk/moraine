@@ -25,9 +25,10 @@ determinism and version control are the floor.
 ## Project facts
 
 - Python 3.12. Import & PyPI name `moraine3d` (one identifier, §3);
-  CLI stays `moraine`. Repo `ms-elk/moraine`. Windows + macOS.
+  CLI stays `moraine`. Repo `ms-elk/moraine`. Windows + macOS +
+  Linux (x86_64, glibc).
 - Kernels: numpy / trimesh / manifold3d (§3). Every new dependency
-  MUST ship Windows+macOS binary wheels on PyPI (§3).
+  MUST ship Windows+macOS+Linux binary wheels on PyPI (§3).
 - Asset = a Starlark recipe, `<name>.star`, the source of truth and
   the file the agent edits (§4.8; one root asset per project
   directory, sub-assets under `subassets/` via `asset_ref`, §4.6).

@@ -245,7 +245,7 @@ def test_the_values_a_recipe_derives_through_math_are_frozen(tmp_path):
     """DESIGN 4.4: identical inputs produce byte-identical IR on every
     platform, the transcendental functions computed beyond the double
     and rounded once. The values are frozen here, so the suite passing
-    on both platforms is the comparison."""
+    on each of them is the comparison."""
     nodes = ir(build_recipe(tmp_path, MATH_DERIVED))["nodes"]
     derived = [n["params"]["size"][1] for n in nodes if n["op"] == "box"]
     assert derived == MATH_DERIVED_VALUES

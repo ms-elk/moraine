@@ -95,7 +95,7 @@ deck_on_floor = mo.place(
 
 - ファイルの編集とターミナルでのコマンド実行ができる AI コーディングエージェント(Claude Code や Codex など)。
   - 同じことができればどのエージェントでも使えます。Moraine 自体はモデルを呼び出しません。
-- Windows または Apple シリコンの macOS と、Python 3.12 以降。
+- Windows、Apple シリコンの macOS、または x86_64 の Linux と、Python 3.12 以降。
   - 依存パッケージはすべてバイナリ wheel で配布されているので、コンパイルは不要です。
 
 Moraine は一度インストールすれば、どのワークスペースからでも使えます。

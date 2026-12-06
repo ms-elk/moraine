@@ -114,9 +114,25 @@ values under `params_given`. The report's
 `project` / `asset_hash` / `port` say exactly what was shot, and
 `watch: "dead"` means the file watch died and is re-arming (your
 shot is still current; the human's display may lag until it does;
-`validate` / `stats` carry the same word under `serve`). Without a
-browser, report visual verification as incomplete. A hand-rolled
-fallback renderer is diagnosis at best, never acceptance.
+`validate` / `stats` carry the same word under `serve`).
+
+**No display.** A headless browser tab is a viewer like any other:
+start a Chrome or Chromium on the served URL and keep it running
+(`<chrome> --headless=new --enable-unsafe-swiftshader
+--user-data-dir=<dir> http://127.0.0.1:<port>/`, with `--no-sandbox`
+when running as root; the binary may sit outside `PATH`), then shoot.
+Open nothing else in that browser: the flag admits software WebGL,
+which Chromium holds unsafe for pages you do not trust.
+A tab takes a few seconds to connect, so retry a first `no_viewer`.
+One that persists means no tab is connected: check that the browser
+still runs and was started on this server's URL, and after those that
+the page got WebGL, since a page without it never connects. One tab on
+a workspace-root server shoots every project. Whichever connected tab
+answers first draws the shot, and a GPU and a software rasterizer
+draw different pixels: keep one tab on the server for shots you
+compare. With no browser at all, report visual verification as
+incomplete. A hand-rolled fallback renderer is diagnosis at best,
+never acceptance.
 
 **Another workspace's server.** A server of another workspace on the
 port is not yours: `validate` / `stats` name it as

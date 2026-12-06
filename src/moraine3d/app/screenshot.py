@@ -224,7 +224,8 @@ class Screenshots:
         if not server.clients:
             return wire.refusal(MoraineError(
                 "no_viewer",
-                f"no viewer connected; open http://{req.host}/ in a browser, then retry",
+                f"no viewer connected; open http://{req.host}/ in a browser, then "
+                f"retry (with no display, a headless one: 'moraine docs screenshot')",
             ), 503)
         return _Order(size, cam_args, asset_path, project, params)
 
