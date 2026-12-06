@@ -12,18 +12,34 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..errors import AssetError
+from ..errors import AssetError, MoraineError
 from .atomic import ReplaceError, atomic_replace
-from .asset import PARAM_ID_RE, param_kind
+from .asset import BUILD_DIR, PARAM_ID_RE, param_kind
+from .paths import spelled
 
 PARAMS_FILE = "params.json"
 
 
-def beside(site: str) -> str:
+def params_file(project: Path) -> Path:
+    """A project's ``params.json`` as its directory spells it (DESIGN
+    4.2), or the name the first accept writes."""
+    return spelled(Path(project) / PARAMS_FILE)
+
+
+def beside(site: str, ir_path: Path | None = None) -> str:
     """The ``params.json`` of the project whose root asset declared a
-    knob at ``site``, as reports show it."""
+    knob at ``site``, as reports show it. ``ir_path`` is that asset's
+    IR: under its project's ``build/`` it says which directory spells
+    the name (DESIGN 4.2)."""
     folder = site.rsplit(":", 1)[0].rpartition("/")[0]
-    return f"{folder}/{PARAMS_FILE}" if folder else PARAMS_FILE
+    name = PARAMS_FILE
+    home = Path(ir_path).parent if ir_path is not None else None
+    if home is not None and home.name.lower() == BUILD_DIR:
+        try:
+            name = params_file(home.parent).name
+        except MoraineError:
+            pass
+    return f"{folder}/{name}" if folder else name
 
 
 def _refuse(shown: str, why: str, line: int | None = None) -> AssetError:

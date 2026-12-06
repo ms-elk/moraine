@@ -28,6 +28,7 @@ from ..core.brief import LISTED
 from ..core.asset import (
     BUILD_DIR, LIB_DIR, RESERVED_DIRS, IR_EXT, SUBASSETS_DIR,
 )
+from ..core.paths import spelled
 from ..core.sources import RECIPE_EXT, REQUIREMENTS_EXT
 from ..errors import BuildError, MoraineError
 from ..ops import asset_ref as ref_op
@@ -90,13 +91,30 @@ class BuildResult:
         removed from ``build/``, and what lifts it."""
         out: dict = {}
         fixes = []
-        if self.swept.rootless:
-            names = [p.name for p in self.swept.rootless]
-            out["assets"] = names
+        own = asset_mod.project_root(self.target.recipe)
+        mine = [p.name for p in self.swept.rootless if p.parent == own]
+        theirs = [p for p in self.swept.rootless if p.parent != own]
+        if mine or theirs:
+            out["assets"] = mine + [f"{p.parent.name}/{p.name}" for p in theirs]
+        if mine:
             fixes.append(
-                f"the project holds {len(names)} top-level asset files "
+                f"the project holds {len(mine)} top-level asset files "
                 f"and a build/ is read from one root - move definitions "
                 f"under {LIB_DIR}/ and parts under {SUBASSETS_DIR}/"
+            )
+        if theirs:
+            held = ", ".join(sorted({f"'{p.parent.name}'" for p in theirs}))
+            fixes.append(
+                f"{held} holds more than one top-level asset file, and "
+                f"what a project reads is read from its one root - leave "
+                f"each project one root asset"
+            )
+        if self.swept.unlisted:
+            out["directories"] = [_relative(p, self.root) for p in self.swept.unlisted]
+            fixes.append(
+                "the directories named could not be listed, so whether "
+                "one holds a project that reads this one is unknown - make "
+                "them listable"
             )
         if self.swept.blocked:
             out["files"] = [_relative(p, self.root) for p in self.swept.blocked[:LISTED]]
@@ -134,7 +152,7 @@ class BuildResult:
         if self.swept.unrecognized:
             names = [_relative(p, self.root) for p in self.swept.unrecognized]
             out["unrecognized"] = {"count": len(names), "names": names[:LISTED]}
-        if self.swept.blocked or self.swept.rootless:
+        if self.swept.blocked or self.swept.rootless or self.swept.unlisted:
             out["blocked"] = self._blocked()
         out["assets"] = assets
         if self.swept.readers is not None:
@@ -294,6 +312,9 @@ class _Run:
         self.named_at = named_at  # the site of the reference that named the asset
         self.loading: list[str] = []  # project-relative names, outermost first
         self.loaded: dict[str, sl.FrozenModule] = {}
+        # A file's name as sites and reports show it, by the name it
+        # was run under: the directory's spelling (DESIGN 4.2).
+        self.spellings: dict[str, str] = {}
         self.sources: set[Path] = set()
         self.globals = dialect.recipe_globals()
         self.loader = sl.FileLoader(self._load)
@@ -303,7 +324,7 @@ class _Run:
 
     def _shown(self, name: str) -> str:
         """A project-relative name as sites and reports show it."""
-        return _relative(self.project / name, self.root)
+        return self.spellings.get(name) or _relative(self.project / name, self.root)
 
     def _raise(self, error: Exception) -> BuildError:
         """The build's error for whatever stopped an evaluation: the
@@ -324,9 +345,16 @@ class _Run:
         self.read.add(path)
         try:
             self._check_own(path, name, shown)
+            # No recipe file is read beside an entry that differs from
+            # it only in case (DESIGN 4.2).
+            found = spelled(path)
+            # Read by the path as written: which spellings of a path a
+            # recipe writes reach the file is the volume's to say. What
+            # was read is then shown as its directory spells it.
             source = _read(self.files, path, shown, by)
         except BuildError as e:
             raise self._raise(e) from None
+        shown = self.spellings[name] = _relative(found, self.root)
         self.sources.add(path)
         self.session.roles[shown] = role
         module = sl.Module()
@@ -413,6 +441,7 @@ class _Run:
             )
         by = self.loading[-1]
         self._check_load(name, by)
+        name = self._on_disk(name)
         if name in self.loading:
             chain = self.loading[self.loading.index(name):] + [name]
             raise self._refuse(
@@ -422,6 +451,18 @@ class _Run:
             role = host.REQUIREMENTS if sources_mod.is_requirements_file(name) else host.LIB
             self.loaded[name] = self.run(name, role).freeze()
         return self.loaded[name]
+
+    def _on_disk(self, name: str) -> str:
+        """A requirements file's load name as its directory spells it
+        (DESIGN 4.2), so one file is one name however a recipe wrote
+        it. Any other name stays as written."""
+        if not sources_mod.is_requirements_file(name):
+            return name
+        try:
+            found = spelled(self.project / name)
+        except BuildError as e:
+            raise self._raise(e) from None
+        return found.relative_to(self.project).as_posix()
 
     def _refuse(self, name: str, why: str, **detail) -> BuildError:
         by = self._shown(self.loading[-1]) if self.loading else None
@@ -444,7 +485,7 @@ class _Run:
                 f"in \"{LIB_DIR}/<name>{RECIPE_EXT}\"; it never leaves the "
                 f"project",
             )
-        if not name.endswith(RECIPE_EXT):
+        if not (name.endswith(RECIPE_EXT) or sources_mod.is_requirements_file(name)):
             raise self._refuse(name, f"a recipe file ends in {RECIPE_EXT}")
         parts = name.split("/")
         by_lib = by.split("/")[0] == LIB_DIR
@@ -457,7 +498,7 @@ class _Run:
                     f"that needs a requirement constant takes it as an "
                     f"argument",
                 )
-            if self._shown(name) != own:
+            if self._shown(self._on_disk(name)) != own:
                 raise self._refuse(
                     name,
                     f"an asset loads only its own requirements file, "
@@ -598,7 +639,7 @@ class _Build:
         where there is one: its bytes are part of the revision."""
         if recipe.parent != project:
             return {}, None
-        path = project / accepted_mod.PARAMS_FILE
+        path = accepted_mod.params_file(project)
         # Named whether or not it exists, so the first accept is an
         # edit the watcher sees.
         self.read.add(path)
@@ -761,7 +802,7 @@ class _Build:
                 c.name for c in ws_root.iterdir()
                 if c.is_dir() and not c.name.startswith(".")
                 and c.name.lower() not in RESERVED_DIRS
-                and sources_mod.asset_files(c)
+                and _lists_assets(c)
             )
             raise session.fail(
                 "unknown_project",
@@ -771,6 +812,11 @@ class _Build:
             )
         found = sources_mod.asset_files(candidate)
         if len(found) != 1:
+            # Watched whichever refusal follows: removing one of them
+            # is the edit that settles it.
+            self.read.update(found)
+            for twin in found:
+                spelled(twin)
             raise session.fail(
                 "ambiguous_asset",
                 f"referenced project '{name}' holds {len(found)} top-level "
@@ -791,6 +837,16 @@ class _Build:
                 ref.site, project=name,
             )
         return target
+
+
+def _lists_assets(directory: Path) -> bool:
+    """Whether a directory is seen to hold an asset file, for the list
+    a refusal offers: one that cannot be listed is left out of the
+    list, and the refusal stays the one that was earned."""
+    try:
+        return bool(sources_mod.asset_files(directory))
+    except MoraineError:
+        return False
 
 
 def check_target(recipe: Path) -> None:
@@ -840,8 +896,10 @@ def build(recipe: str | Path, *, offered: dict | None = None,
     build_ = _Build(root, strict_offers, ranged_offers)
     try:
         target = build_.asset(recipe, dict(offered or {}), None, None)
-    except BuildError as e:
-        e.sources = frozenset(build_.read | {recipe})
+    except MoraineError as e:
+        # With the entries a refused name collided on (``spelled``):
+        # removing either is the edit that settles it.
+        e.sources = frozenset(build_.read | {recipe} | getattr(e, "paths", frozenset()))
         e.contents = build_.files.found(e.sources)
         raise
     result = BuildResult(
@@ -906,7 +964,7 @@ def _unused(target: BuiltAsset, root: Path) -> list[dict]:
     if not target.unused:
         return []
     project = asset_mod.project_root(target.recipe)
-    shown = _relative(project / accepted_mod.PARAMS_FILE, root)
+    shown = _relative(accepted_mod.params_file(project), root)
     declared = [decl["id"] for decl in target.asset.params or []]
     return [{
         "warning": "accepted_value_unused",

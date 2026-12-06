@@ -61,7 +61,8 @@ is named under `unrecognized` and left, and a file written within the
 last minute is left for a later build. `blocked` names what stops
 every removal:
 an IR the build could not read (`files`), until it is built again,
-or a project holding more than one top-level asset file (`assets`).
+a directory it could not list (`directories`), or a project holding
+more than one top-level asset file (`assets`).
 
 `consumers` names the projects that reference this one (`projects`),
 read from their IR on disk, and the projects that could not be asked

@@ -12,7 +12,9 @@ from moraine3d.ops import asset_ref as ref_op
 from moraine3d.recipe.build import build
 from moraine3d.recipe.version import build_version
 from support.links import link_dir as _link_dir
-from support.recipes import build_recipe, ir, refusal, workspace, write_files
+from support.recipes import (
+    build_recipe, close_to_listing, folds_case, ir, refusal, workspace, write_files,
+)
 
 pytestmark = pytest.mark.real_stamp
 
@@ -241,6 +243,59 @@ def test_a_sibling_is_named_by_its_discovery_identity(tmp_path, name, code):
         build(root / "yard" / "yard.star")
     assert e.value.code == code
     assert e.value.detail["site"] == "yard/yard.star:1"
+
+
+def test_a_sibling_that_cannot_be_listed_leaves_the_refusal_as_it_was(tmp_path, monkeypatch):
+    """DESIGN 4.6: a reference to a project the workspace does not hold
+    is refused as that, with the projects it does hold. A sibling that
+    cannot be listed is left out of the list and does not take the
+    refusal's place. Named itself, it is the refusal."""
+    ref = 'mo.output("a", mo.asset_ref(project = "%s", output = "x", id = "a"))\n'
+    root = workspace(tmp_path, {
+        "yard": {"yard.star": ref % "nope"},
+        "shut": {"shut.star": "x = 1\n"},
+    })
+    close_to_listing(monkeypatch, "shut")
+    with pytest.raises(BuildError) as e:
+        build(root / "yard" / "yard.star", write=False)
+    assert e.value.code == "unknown_project" and e.value.detail["projects"] == ["yard"]
+    write_files(root / "yard", {"yard.star": ref % "shut"})
+    with pytest.raises(BuildError) as e:
+        build(root / "yard" / "yard.star", write=False)
+    assert e.value.code == "directory_unreadable" and "'shut/'" in e.value.message
+
+
+def test_a_sibling_with_two_roots_leaves_both_to_watch(tmp_path):
+    """DESIGN 4.6: a failed build names the files it looked at, so the
+    edit that settles it is one the watcher sees. Of a sibling refused
+    for its two root assets, that is removing either."""
+    root = workspace(tmp_path, {
+        "yard": {"yard.star": 'mo.output("a", mo.asset_ref(project = "two", output = "x", id = "a"))\n'},
+        "two": {"a.star": "x = 1\n", "b.star": "x = 1\n"},
+    })
+    with pytest.raises(BuildError) as e:
+        build(root / "yard" / "yard.star")
+    assert e.value.code == "ambiguous_asset"
+    assert {p.relative_to(root).as_posix() for p in e.value.sources} >= {
+        "two/a.star", "two/b.star",
+    }
+
+
+def test_a_sibling_whose_two_roots_differ_only_in_case_is_refused_as_that(tmp_path):
+    """DESIGN 4.2: two root files that differ only in case are refused
+    for their names, the fix being to keep one, and both are left to
+    watch."""
+    if folds_case(tmp_path):
+        pytest.skip("this volume holds one of the two names")
+    root = workspace(tmp_path, {
+        "yard": {"yard.star": 'mo.output("a", mo.asset_ref(project = "two", output = "x", id = "a"))\n'},
+        "two": {"part.star": "x = 1\n", "Part.star": "x = 1\n"},
+    })
+    with pytest.raises(BuildError) as e:
+        build(root / "yard" / "yard.star")
+    assert e.value.code == "ambiguous_name"
+    assert e.value.detail["names"] == ["Part.star", "part.star"]
+    assert any(p.parent.name == "two" for p in e.value.sources)
 
 
 def test_a_second_top_level_asset_names_where_the_rest_lives(tmp_path):

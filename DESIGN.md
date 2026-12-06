@@ -605,6 +605,16 @@ sub-asset by two rules, and forced a rename at each vendoring.)
 `moraine init` scaffolds the workspace form above. `serve` over a
 workspace is §7.2.
 
+**Names on disk.** A workspace moves between volumes that fold the
+case of a name and volumes that keep it. The build matches whatever
+their case an asset file's extension, the requirements file beside an
+asset file, and `params.json`, and a `load()` of an asset's own
+requirements file finds it the same way. No recipe file or
+`params.json` the build reads has a second entry in its directory
+that differs from it only in case: the build refuses the two
+(`ambiguous_name`), naming both, whichever of them it was pointed at.
+A report names a file as its directory spells it.
+
 **Discovery.** Projects live directly under the workspace root. The
 sweep examines only the root's immediate child directories, skipping
 dot-directories and the reserved layout names (`subassets`, `lib`,
@@ -1645,10 +1655,11 @@ named by the project's root asset, a reference leads to the IR it
 names, and what no root reaches is removed. A variant its consumer
 has stopped reading therefore stays beside the sibling, opened by no
 reference, until the sibling's root is built. A root that cannot be
-read stops the removal, since the walk then knows less than the disk
-holds, and the report names it as `blocked`. So does a project that
-holds more than its one root asset, which has no one root to be read
-from. A file written within the last minute is left for a later
+read stops the removal, and so does a directory that cannot be
+listed: the walk then knows less than the disk holds. A project that
+holds more than its one root asset stops it too, having no one root
+to be read from. The report names each as `blocked`. A file written
+within the last minute is left for a later
 build: a build writes its closure file by file, so a variant can land
 beside this project before the root that names it lands beside its
 own. What the removal keeps true is that no IR a root reaches names

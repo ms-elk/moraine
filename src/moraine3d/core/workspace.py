@@ -114,20 +114,28 @@ def is_workspace(path: Path) -> bool:
     return (path / MORAINE_DIR).is_dir()
 
 
-def project_dirs(root: Path) -> list[Path]:
+def project_dirs(root: Path, unlisted: list[Path] | None = None) -> list[Path]:
     """The root's immediate children that are projects, by name
     (DESIGN 4.2): dot-directories and the reserved layout names are
-    skipped. Raises ``OSError`` for a root that cannot be listed."""
-    return sorted(
-        (
-            child for child in root.iterdir()
-            if child.is_dir()
-            and not child.name.startswith(".")
-            and child.name.lower() not in RESERVED_DIRS
-            and is_project(child)
-        ),
-        key=lambda child: child.name,
-    )
+    skipped. Raises ``OSError`` for a root that cannot be listed. A
+    child that cannot be listed is refused too, since it may be a
+    project, or joins ``unlisted`` for a caller that goes on with the
+    rest."""
+    found = []
+    for child in root.iterdir():
+        if (
+            not child.is_dir() or child.name.startswith(".")
+            or child.name.lower() in RESERVED_DIRS
+        ):
+            continue
+        try:
+            if is_project(child):
+                found.append(child)
+        except MoraineError:
+            if unlisted is None:
+                raise
+            unlisted.append(child)
+    return sorted(found, key=lambda child: child.name)
 
 
 def discover(root: Path) -> Workspace:

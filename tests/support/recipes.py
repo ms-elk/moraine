@@ -22,6 +22,31 @@ def write_files(base: Path, files: dict[str, str]) -> Path:
     return base
 
 
+def close_to_listing(monkeypatch, name: str) -> None:
+    """Close every directory called ``name`` to listing, as one with
+    search permission alone is."""
+    real = Path.iterdir
+
+    def iterdir(self):
+        if self.name == name:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+
+
+def folds_case(base: Path) -> bool:
+    """Whether the volume under ``base`` answers to a name spelled in
+    another case."""
+    base.mkdir(parents=True, exist_ok=True)
+    probe = base / "case_probe"
+    probe.write_bytes(b"")
+    try:
+        return (base / "CASE_PROBE").exists()
+    finally:
+        probe.unlink()
+
+
 def workspace(base: Path, projects: dict[str, dict[str, str]]) -> Path:
     """A workspace root holding ``projects`` (name -> files)."""
     (base / ".moraine").mkdir(parents=True, exist_ok=True)

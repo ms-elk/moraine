@@ -1,6 +1,7 @@
 """Workspace detection and discovery (DESIGN 4.2): root-direct project
 sweep with deterministic ordering, and the layout-conflict refusal."""
 
+import json
 import os
 import sys
 
@@ -9,6 +10,7 @@ import pytest
 from moraine3d.core import workspace
 from moraine3d.errors import MoraineError
 from support.links import link_dir as _link_dir
+from support.recipes import close_to_listing
 
 
 def _mk_project(root, name):
@@ -80,6 +82,22 @@ def test_discovery_skips_dot_and_reserved_dirs(tmp_path):
     found = workspace.discover(ws)
     assert found.projects == ("alpha", "beta")
     assert found.project_dir("alpha") == ws / "alpha"
+
+
+def test_a_child_that_cannot_be_listed_is_not_passed_over(tmp_path, monkeypatch):
+    """DESIGN 4.2: a sweep covers the root's projects, and a child
+    directory that cannot be listed may be one. The sweep is refused,
+    naming the directory, where it would otherwise run without it."""
+    ws = tmp_path / "ws"
+    (ws / ".moraine").mkdir(parents=True)
+    _mk_project(ws, "a")
+    _mk_project(ws, "b")
+    close_to_listing(monkeypatch, "b")
+    with pytest.raises(MoraineError) as e:
+        workspace.discover(ws)
+    assert e.value.code == "directory_unreadable"
+    assert "'b/'" in e.value.message and "Permission denied" in e.value.message
+    assert str(tmp_path.parent) not in json.dumps(e.value.to_dict())
 
 
 def test_asset_dirs_are_not_projects(tmp_path):

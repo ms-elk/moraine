@@ -189,6 +189,21 @@ def _apart(work, *args) -> asyncio.Future:
     return done
 
 
+def _watches(watched, path) -> bool:
+    """Whether a changed path is one of the watched files. What the
+    build reads is watched as the build finds it (DESIGN 4.2), whatever
+    the case of the name: a requirements file or a ``params.json``
+    first written under another spelling than the build named is an
+    edit, and so is a second entry beside a recipe file that differs
+    from it only in case."""
+    if path in watched:
+        return True
+    name = path.name.casefold()
+    if not (name.endswith(sources_mod.RECIPE_EXT) or name == accepted_mod.PARAMS_FILE):
+        return False
+    return any(w.parent == path.parent and w.name.casefold() == name for w in watched)
+
+
 def _prune_stale_overrides(sc: asset_mod.Asset, overrides: dict[str, object]) -> None:
     """Drop override ids the file no longer declares (edited away
     between watch events), mutating the caller's per-client dict: the
@@ -657,12 +672,14 @@ class MoraineServer:
         unreadable = False
         for f in files:
             key = f.resolve()
+            # Keyed as ``content_hash`` names a file, so the revision
+            # is one name whoever writes it (DESIGN 6).
             if key in found:
                 if found[key] is not None:
-                    fresh[f] = found[key]
+                    fresh[key] = found[key]
                 continue
             try:
-                fresh[f] = f.read_bytes()
+                fresh[key] = f.read_bytes()
             except FileNotFoundError:
                 continue
             except OSError:
@@ -671,7 +688,7 @@ class MoraineServer:
         if diff:
             changed = 0
             for f in set(fresh) | set(self._snapshot):
-                if f.name == accepted_mod.PARAMS_FILE:
+                if f.name.lower() == accepted_mod.PARAMS_FILE:
                     continue  # an accept's line is the human's pick, no edit
                 old = self._snapshot.get(f, b"").decode("utf-8", "replace").splitlines()
                 new = fresh.get(f, b"").decode("utf-8", "replace").splitlines()
@@ -1158,7 +1175,6 @@ class MoraineServer:
                 f"accept it there",
             ))
             return
-        path = self.project_dir / accepted_mod.PARAMS_FILE
         try:
             opened = self._open(self.asset_path, overrides)
         except MoraineError as e:
@@ -1176,6 +1192,7 @@ class MoraineServer:
             ))
             return
         try:
+            path = accepted_mod.params_file(self.project_dir)
             before = self._accepted_values(path)
             declared = {d["id"]: d["value"] for d in opened.asset.params or []}
             # A line for an id the asset declares no knob for is
@@ -1235,7 +1252,7 @@ class MoraineServer:
         kind than the knob's is left out, as the build refuses it."""
         schema = params_mod.build_schema(sc, tmap)
         try:
-            held = self._accepted_values(self.project_dir / accepted_mod.PARAMS_FILE)
+            held = self._accepted_values(accepted_mod.params_file(self.project_dir))
         except MoraineError:
             held = {}
         for entry in schema:
@@ -1469,8 +1486,8 @@ class MoraineServer:
             # Suffix pre-filter before the resolve() syscalls: export
             # or git churn under the root arrives here in hundred-file
             # batches, and every watched file is a recipe or an IR
-            # handed over by path (lowercased: the shipped platforms'
-            # filesystems are case-insensitive). The IR a reload's own
+            # handed over by path (lowercased: a name matches whatever
+            # its case, DESIGN 4.2). The IR a reload's own
             # build writes is never watched, so a reload cannot wake
             # itself.
             if any(
@@ -1478,7 +1495,7 @@ class MoraineServer:
                     p.lower().endswith((sources_mod.RECIPE_EXT, asset_mod.IR_EXT))
                     or Path(p).name.lower() == accepted_mod.PARAMS_FILE
                 )
-                and Path(p).resolve() in self.watched
+                and _watches(self.watched, Path(p).resolve())
                 for _c, p in changes
             ):
                 await self._reload_and_broadcast(drop_overrides=True)

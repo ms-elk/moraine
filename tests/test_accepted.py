@@ -108,6 +108,27 @@ def test_an_accepted_value_takes_precedence_over_the_default(tmp_path):
     assert doc["nodes"][0]["params"]["size"] == [2.5, 1.0, 1.0]
 
 
+def test_the_file_is_found_whatever_its_case(tmp_path):
+    """DESIGN 4.2: `params.json` matches whatever its case, so an
+    accepted value holds on a volume that keeps case as on one that
+    folds it."""
+    doc = ir(build_recipe(
+        tmp_path, KNOB, write=False, files={"Params.JSON": '{\n"w": 2.5\n}\n'},
+    ))
+    assert _knob(doc)["value"] == 2.5 and _knob(doc)["from"] == "accepted"
+
+
+def test_a_fix_names_the_file_as_its_directory_spells_it(tmp_path):
+    """DESIGN 4.2: a report names the file as the directory spells it,
+    so the fix for an accepted value points at a file that is there."""
+    result = build_recipe(
+        tmp_path, KNOB.replace("max = 3.0", "max = 2.2"),
+        files={"Params.JSON": '{\n"w": 2.5\n}\n'},
+    )
+    (entry,) = params_mod.range_entries(result.target.asset)
+    assert entry["ok"] is False and "'Params.JSON'" in entry["fix"]
+
+
 def test_a_consumers_value_takes_precedence_over_the_accepted_one(tmp_path):
     """DESIGN 4.8: a consumer's override is the last of the three. The
     viewer's overlay is a consumer's value (DESIGN 4.6)."""

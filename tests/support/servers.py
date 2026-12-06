@@ -1,7 +1,19 @@
-"""Servers stood up without a socket, and the assets they serve."""
+"""Servers stood up without a socket, the assets they serve, and a
+real one in its own process."""
 
 import asyncio
+import contextlib
 import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import urllib.request
+from pathlib import Path
+
+import pytest
 
 from moraine3d.app.server import MoraineServer
 from moraine3d.core import workspace as workspace_mod
@@ -163,3 +175,61 @@ def _ref_param_server(tmp_path, monkeypatch) -> MoraineServer:
     (proj / "subassets" / "part.mora").write_text(_ASSET, encoding="utf-8")
     (proj / "proj.mora").write_text(_REF_PARAM_ASSET, encoding="utf-8")
     return MoraineServer(proj / "proj.mora")
+
+
+# A process started with these is the leader of its own group, so
+# ``_stop`` can end what it started with it.
+_OWN_GROUP = {} if os.name == "nt" else {"start_new_session": True}
+
+
+def _stop(proc) -> None:
+    """End a process and what it started: a browser's children hold its
+    profile directory open."""
+    if proc.poll() is None:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+        else:
+            os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+
+
+def local_opener():
+    """An opener for a server on loopback: a proxy in the environment
+    is not asked."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+@contextlib.contextmanager
+def served(target: Path, log: Path):
+    """``moraine serve`` on ``target`` in its own process, with the
+    watcher and the socket a test of the handlers leaves out. Yields
+    its URL once it answers, and ends the process on the way out."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    url = f"http://127.0.0.1:{port}/"
+    with open(log, "wb") as out:
+        serve = subprocess.Popen(
+            [sys.executable, "-m", "moraine3d", "serve", str(target),
+             "--no-open", "--port", str(port)],
+            stdout=out, stderr=subprocess.STDOUT, **_OWN_GROUP,
+        )
+    try:
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                local_opener().open(url, timeout=2).close()
+                break
+            except OSError:
+                if serve.poll() is not None or time.monotonic() > deadline:
+                    pytest.fail(log.read_text(encoding="utf-8", errors="replace"))
+                time.sleep(0.2)
+        yield url
+    finally:
+        _stop(serve)

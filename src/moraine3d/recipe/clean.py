@@ -60,11 +60,18 @@ def _fresh(now: float, mtime: float) -> bool:
     return abs(now - mtime) < FRESH_S
 
 
-def _key(path: Path) -> str:
-    """A path as two spellings of one file compare equal: resolved, and
-    folded in case. The supported filesystems fold case, and one of
-    them resolves a path without restoring the case on disk, so a file
-    written through another spelling of its name is the same file."""
+def _key(path: Path) -> object:
+    """A path as two spellings of one file compare equal: the file's
+    own identity on its volume. A volume that folds case answers to
+    another spelling of a name with the same file, and one that keeps
+    case holds two. A path that names no file, and a volume that
+    numbers none, compare by the resolved spelling, case folded."""
+    try:
+        found = path.stat()
+    except OSError:
+        found = None
+    if found is not None and found.st_ino:
+        return (found.st_dev, found.st_ino)
     return str(path.resolve()).casefold()
 
 
@@ -150,10 +157,17 @@ class Reach:
     # them, by the project whose root led there. A walk that could not
     # read one knows less than the disk holds, and removes nothing.
     unread: dict[str, list[Path]] = field(default_factory=dict)
+    # The directories that could not be listed: whether one holds a
+    # project, and what its root reaches, is as unknown.
+    unlisted: list[Path] = field(default_factory=list)
+    # The top-level asset files of each project that holds more than
+    # one: it has no one root to be read from, so what it reaches is
+    # unknown too.
+    rootless: dict[str, list[Path]] = field(default_factory=dict)
 
     @property
     def complete(self) -> bool:
-        return not self.unread
+        return not self.unread and not self.unlisted and not self.rootless
 
     @property
     def kept(self) -> set[Path]:
@@ -163,27 +177,27 @@ class Reach:
         return out
 
 
-def _projects(project: Path) -> list[Path]:
+def _projects(project: Path, unlisted: list[Path]) -> list[Path]:
     """The projects whose roots are asked: the workspace's, or the one
-    project outside a workspace. A workspace that cannot be listed is
-    asked for this project alone, and ``walk`` hears of it as a file
-    it could not read."""
+    project outside a workspace. A directory under the workspace that
+    cannot be listed joins ``unlisted``, and the rest are still
+    asked."""
     root = workspace_mod.enclosing_root(project)
     if root == project:
         return [project]
-    found = [child.resolve() for child in workspace_mod.project_dirs(root)]
+    found = [child.resolve() for child in workspace_mod.project_dirs(root, unlisted)]
     return found if project in found else [project, *found]
 
 
-def root_ir(project: Path) -> Path | None:
-    """Where the IR of a project's root asset is written, or None for
-    a directory without one root asset. The root is the recipe's to
-    name, so the IR of a root asset since renamed is no root."""
-    found = sources_mod.asset_files(project)
-    if len(found) != 1:
+def root_ir(roots: list[Path]) -> Path | None:
+    """Where the IR of a project's root asset is written, given its
+    top-level asset files, or None where they are not one. The root is
+    the recipe's to name, so the IR of a root asset since renamed is
+    no root."""
+    if len(roots) != 1:
         return None
-    stem = found[0].name[: -len(sources_mod.RECIPE_EXT)]
-    return project / BUILD_DIR / f"{stem}{IR_EXT}"
+    stem = roots[0].name[: -len(sources_mod.RECIPE_EXT)]
+    return roots[0].parent / BUILD_DIR / f"{stem}{IR_EXT}"
 
 
 def walk(project: Path) -> Reach:
@@ -191,13 +205,20 @@ def walk(project: Path) -> Reach:
     on disk."""
     reach = Reach()
     try:
-        homes = _projects(project)
+        homes = _projects(project, reach.unlisted)
     except OSError:
         homes = [project]
-        reach.unread[project.name] = [workspace_mod.enclosing_root(project)]
+        reach.unlisted.append(workspace_mod.enclosing_root(project))
     for home in homes:
-        root = root_ir(home)
+        try:
+            roots = sources_mod.asset_files(home)
+        except MoraineError:
+            reach.unlisted.append(home)
+            continue
+        root = root_ir(roots)
         if root is None:
+            if roots:
+                reach.rootless[home.name] = roots
             continue
         if not root.is_file():
             reach.not_built.append(home.name)
@@ -232,9 +253,12 @@ class Swept:
     # The files that kept the walk from knowing what is needed: while
     # there is one, nothing is removed.
     blocked: list[Path] = field(default_factory=list)
-    # The project's top-level asset files where they are not one: a
-    # project without one root has no root to be read from, and
-    # nothing of it is removed.
+    # The directories that could not be listed, which stop it as well.
+    unlisted: list[Path] = field(default_factory=list)
+    # The top-level asset files of every project of the workspace
+    # that holds more than one, this one included: a project without
+    # one root has no root to be read from, so what it reaches is
+    # unknown and nothing is removed.
     rootless: list[Path] = field(default_factory=list)
 
     @property
@@ -286,9 +310,9 @@ def sweep(project: Path, written: set[Path], *, remove: bool) -> Swept:
         not_built=[n for n in reach.not_built if n != project.name],
         unread=sorted(n for n in reach.unread if n != project.name),
         blocked=sorted(p for paths in reach.unread.values() for p in paths),
+        unlisted=sorted(reach.unlisted),
+        rootless=sorted(p for roots in reach.rootless.values() for p in roots),
     )
-    if root_ir(project) is None:
-        out.rootless = sources_mod.asset_files(project)
     for name, paths in sorted(reach.reached.items()):
         if name == project.name:
             continue

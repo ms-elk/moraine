@@ -11,6 +11,8 @@ reaches the graph through the recipe alone, so only a rebuild moves it.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ..errors import MoraineError
 from . import accepted
 from .asset import Asset, param_kind
@@ -83,10 +85,11 @@ def edit_site(decl: dict) -> str:
     return f"the default of param '{decl['id']}' in the recipe"
 
 
-def accepted_file(decl: dict) -> str:
+def accepted_file(decl: dict, ir_path: Path | None = None) -> str:
     """The ``params.json`` a knob's accepted value sits in, as a fix
-    names it."""
-    return accepted.beside(decl["site"]) if "site" in decl else accepted.PARAMS_FILE
+    names it: spelled as the project holds it where ``ir_path``, the
+    declaring asset's IR, says which project that is."""
+    return accepted.beside(decl.get("site", ""), ir_path)
 
 
 def in_range(value: object, lo: float, hi: float) -> bool:
@@ -121,7 +124,7 @@ def range_entries(sc: Asset) -> list[dict]:
             entry["ok"] = False
             entry["mismatch"] = decl["mismatch"]
             entry["fix"] = (
-                f"'{accepted_file(decl)}' holds {decl['mismatch']!r} for "
+                f"'{accepted_file(decl, sc.path)}' holds {decl['mismatch']!r} for "
                 f"param '{decl['id']}', which is declared as a "
                 f"{param_kind(value)} like {value!r}, so the build used "
                 f"the recipe's default; accept a value for it in the "
@@ -131,7 +134,7 @@ def range_entries(sc: Asset) -> list[dict]:
             entry["fix"] = (
                 f"param '{decl['id']}' is {value}, outside its declared "
                 f"[{lo}, {hi}]; the value was accepted into "
-                f"'{accepted_file(decl)}' and the range declared at "
+                f"'{accepted_file(decl, sc.path)}' and the range declared at "
                 f"{decl.get('site', 'the recipe')} no longer holds it - "
                 f"accept a value inside the range in the viewer, or widen "
                 f"the declaration if the range was wrong"

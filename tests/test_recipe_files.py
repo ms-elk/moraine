@@ -2,14 +2,19 @@
 `lib/` file may hold, the requirements file and the owner it gives,
 and the knob's resolution."""
 
+import json
+import os
+
 import pytest
 
 from moraine3d.core import params as params_mod
+from moraine3d.core import paths as paths_mod
 from moraine3d.core import asset as asset_mod
-from moraine3d.errors import BuildError
+from moraine3d.core import sources as sources_mod
+from moraine3d.errors import BuildError, MoraineError
 from moraine3d.recipe.build import build
 from support.links import link_dir as _link_dir
-from support.recipes import build_recipe, ir, refusal, write_files
+from support.recipes import build_recipe, folds_case, ir, refusal, write_files
 
 BOX = 'mo.box(id = "a", size = [1, 1, 1])'
 LEG = 'def leg(id):\n    return mo.box(id = id, size = [0.1, 1, 0.1])\n'
@@ -220,6 +225,176 @@ def test_the_file_decides_the_owner(tmp_path):
     }
     assert doc["asserts"][1]["site"] == "asset.requirements.star:2"
     assert doc["budgets"] == {"materials": 4}
+
+
+def test_a_requirements_file_is_found_whatever_its_case(tmp_path):
+    """DESIGN 4.2: the requirements file beside an asset file matches
+    whatever its case, so a file one volume finds is found on the
+    other, and a report names it as the directory spells it."""
+    result = build_recipe(tmp_path, ASSET, files={"Asset.Requirements.star": REQUIREMENTS})
+    doc = ir(result)
+    assert {a["id"]: a["owner"] for a in doc["asserts"]} == {
+        "lid_on_slab": "agent", "slab_width": "human",
+    }
+    assert doc["asserts"][1]["site"] == "Asset.Requirements.star:2"
+    assert doc["budgets"] == {"materials": 4}
+
+
+def test_a_load_reaches_the_requirements_file_whatever_its_case(tmp_path):
+    """DESIGN 4.2, 4.8: the requirements file is one file however a
+    load spells its name, and it runs exactly once per build."""
+    loaded = 'load("asset.requirements.star", "WIDTH")\n' + ASSET.replace("2.0, 0.1", "WIDTH, 0.1")
+    doc = ir(build_recipe(tmp_path, loaded, files={"Asset.Requirements.star": REQUIREMENTS}))
+    assert [a["id"] for a in doc["asserts"]] == ["slab_width", "lid_on_slab"]
+    assert doc["asserts"][0]["site"] == "Asset.Requirements.star:2"
+
+
+def _as_paths_compare(names) -> set[str]:
+    """Names as this platform's paths compare them: a set of paths
+    holds two spellings of one name apart only where paths do."""
+    return {os.path.normcase(name) for name in names}
+
+
+def _watched_names(error) -> set[str]:
+    """The files a failed build leaves to watch: removing either of
+    two colliding entries is the edit that settles the refusal."""
+    return _as_paths_compare(p.name for p in error.sources)
+
+
+def test_two_requirements_files_that_differ_only_in_case_are_refused(tmp_path):
+    """DESIGN 4.2: where two entries of one directory answer to one
+    name the build refuses them, naming both."""
+    if folds_case(tmp_path):
+        pytest.skip("this volume holds one of the two names")
+    write_files(tmp_path, {
+        "asset.requirements.star": REQUIREMENTS, "Asset.requirements.star": REQUIREMENTS,
+    })
+    with pytest.raises(MoraineError) as e:
+        build_recipe(tmp_path, ASSET, write=False)
+    assert e.value.code == "ambiguous_name"
+    assert e.value.detail["names"] == ["Asset.requirements.star", "asset.requirements.star"]
+    assert _watched_names(e.value) >= _as_paths_compare(e.value.detail["names"])
+
+
+def test_a_load_names_the_requirements_file_as_its_directory_spells_it(tmp_path):
+    """DESIGN 4.2, 4.8: the requirements file matches whatever its
+    case, its extension included, in the load that names it as in the
+    build that finds it."""
+    loaded = (
+        'load("Asset.Requirements.STAR", "WIDTH")\n' + ASSET.replace("2.0, 0.1", "WIDTH, 0.1")
+    )
+    doc = ir(build_recipe(tmp_path, loaded, files={"Asset.Requirements.STAR": REQUIREMENTS}))
+    assert [a["id"] for a in doc["asserts"]] == ["slab_width", "lid_on_slab"]
+    assert doc["asserts"][0]["site"] == "Asset.Requirements.STAR:2"
+
+
+def test_a_lib_file_is_shown_as_its_directory_spells_it(tmp_path):
+    """DESIGN 4.2: a report names a file as its directory spells it,
+    whatever spelling reached it. Which spellings of a path a recipe
+    writes reach the file is the volume's to say."""
+    recipe = 'load("lib/parts.star", "leg")\nmo.output("a", leg("a"))\n'
+    write_files(tmp_path, {"lib/Parts.star": LEG})
+    if folds_case(tmp_path):
+        doc = ir(build_recipe(tmp_path, recipe, write=False))
+        assert doc["nodes"][0]["site"] == "lib/Parts.star:2"
+    else:
+        e = refusal(tmp_path, recipe, write=False)
+        assert e.code == "recipe_not_found" and "'lib/parts.star'" in e.message
+
+
+def test_a_lib_file_keeps_the_extension_as_written(tmp_path):
+    """DESIGN 4.2: the extension that matches whatever its case is an
+    asset file's, and the name a requirements file's. A `lib/` file is
+    loaded by the path a recipe writes."""
+    e = refusal(
+        tmp_path, 'load("lib/parts.STAR", "leg")\nmo.output("a", leg("a"))\n',
+        files={"lib/parts.STAR": LEG},
+    )
+    assert e.code == "load_refused" and "ends in .star" in e.message
+
+
+_PART = 'mo.output("p", mo.box(id = "b", size = [1, 1, 1]))\n'
+_REF = 'mo.output("a", mo.asset_ref("subassets/part.star", "p", id = "a"))\n'
+
+
+@pytest.mark.parametrize("read,twin,body,recipe", [
+    ("subassets/part.star", "subassets/part.STAR", _PART, _REF),
+    ("subassets/part.star", "subassets/Part.star", _PART, _REF),
+    ("lib/parts.star", "lib/Parts.star", LEG,
+     'load("lib/parts.star", "leg")\nmo.output("a", leg("a"))\n'),
+    ("asset.star", "Asset.star", _PART, _PART),
+])
+def test_a_recipe_file_beside_one_that_differs_only_in_case_is_refused(
+    tmp_path, read, twin, body, recipe,
+):
+    """DESIGN 4.2: no recipe file the build reads has a second entry in
+    its directory that differs from it only in case. The build refuses
+    the two, naming both, whichever of them it was pointed at, and
+    before it writes an IR."""
+    if folds_case(tmp_path):
+        pytest.skip("this volume holds one of the two names")
+    files = {name: body for name in (read, twin) if name != "asset.star"}
+    e = refusal(tmp_path, recipe, files=files)
+    assert e.code == "ambiguous_name"
+    assert e.detail["names"] == sorted(name.rsplit("/", 1)[-1] for name in (read, twin))
+    assert _watched_names(e) >= _as_paths_compare(e.detail["names"])
+    assert not (tmp_path / "build").exists()
+
+
+def test_a_project_named_by_its_directory_refuses_the_same_two(tmp_path):
+    """DESIGN 4.2: two root files that differ only in case are that
+    refusal too, where the project is named and neither file is."""
+    if folds_case(tmp_path):
+        pytest.skip("this volume holds one of the two names")
+    project = write_files(tmp_path / "yard", {"yard.star": _PART, "Yard.star": _PART})
+    with pytest.raises(MoraineError) as e:
+        sources_mod.root_asset(project)
+    assert e.value.code == "ambiguous_name"
+    assert e.value.detail["names"] == ["Yard.star", "yard.star"]
+
+
+class _Unlistable:
+    """``os`` with every directory closed to listing, as one with
+    search permission alone is."""
+
+    def __getattr__(self, name):
+        return getattr(os, name)
+
+    @staticmethod
+    def scandir(path):
+        raise PermissionError(13, "Permission denied", str(path))
+
+
+def test_a_directory_that_cannot_be_listed_stops_the_build(tmp_path, monkeypatch):
+    """DESIGN 4.2: the requirements file is found whatever its case,
+    which takes the entries of its directory. Where they cannot be
+    read the build says so and stops: a name it did not look for would
+    read as a file that is not there, and the human's entries with
+    it."""
+    write_files(tmp_path, {"Asset.Requirements.star": REQUIREMENTS})
+    monkeypatch.setattr(paths_mod, "os", _Unlistable())
+    e = refusal(tmp_path, ASSET, write=False)
+    assert e.code == "directory_unreadable"
+    assert "PermissionError: Permission denied" in e.message
+    assert str(tmp_path.parent) not in json.dumps(e.to_dict())
+
+
+def test_a_directory_that_is_not_there_holds_no_file(tmp_path):
+    """DESIGN 4.2: a name is found whatever its case where there is a
+    directory to hold it. One that does not exist holds no file, and
+    the reference that names it is refused as before."""
+    assert paths_mod.spelled(tmp_path / "subassets" / "part.star") == (
+        tmp_path / "subassets" / "part.star"
+    )
+    assert refusal(tmp_path, _REF, write=False).code == "recipe_not_found"
+
+
+def test_an_asset_file_is_found_whatever_the_case_of_its_extension(tmp_path):
+    """DESIGN 4.2: an asset file's extension matches whatever its
+    case, on a volume that keeps case as on one that folds it."""
+    project = write_files(tmp_path / "yard", {"Yard.STAR": f'mo.output("a", {BOX})\n'})
+    assert [p.name for p in sources_mod.asset_files(project)] == ["Yard.STAR"]
+    assert build(sources_mod.root_asset(project), write=False).target.counts["nodes"] == 1
 
 
 def test_the_requirements_file_is_built_whether_or_not_it_is_loaded(tmp_path):

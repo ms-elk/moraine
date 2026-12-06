@@ -15,6 +15,7 @@ from .asset import (
     BUILD_DIR, LIB_DIR, IR_EXT, SUBASSETS_DIR, VARIANT_STEM,
     ir_home,
 )
+from .paths import spelled, unlistable
 
 # An asset file is a recipe that is not a requirements file; the suffix
 # tells the two apart wherever they sit.
@@ -22,9 +23,9 @@ RECIPE_EXT = ".star"
 REQUIREMENTS_EXT = ".requirements.star"
 
 
-# Extensions compare case-folded: the supported platforms' filesystems
-# are case-insensitive by default, so ``Yard.STAR`` is an asset file
-# wherever ``yard.star`` is.
+# Extensions compare case-folded (DESIGN 4.2): a workspace moves between
+# volumes that fold case and volumes that keep it, so ``Yard.STAR`` is
+# an asset file wherever ``yard.star`` is.
 
 
 def is_requirements_file(path: str | Path) -> bool:
@@ -38,18 +39,25 @@ def is_asset_file(path: str | Path) -> bool:
 
 def requirements_file(asset_file: Path) -> Path:
     """The requirements file that belongs to an asset file (DESIGN 5.2):
-    ``<name>.requirements.star`` beside ``<name>.star``."""
+    ``<name>.requirements.star`` beside ``<name>.star``, as the
+    directory spells it (DESIGN 4.2)."""
     stem = asset_file.name[: -len(RECIPE_EXT)]
-    return asset_file.with_name(stem + REQUIREMENTS_EXT)
+    return spelled(asset_file.with_name(stem + REQUIREMENTS_EXT))
 
 
 def asset_files(path: Path) -> list[Path]:
     """The asset files at a directory's top level (DESIGN 4.2): every
-    ``*.star`` that is not a requirements file, sorted."""
-    return sorted(
-        p for p in Path(path).glob(f"*{RECIPE_EXT}")
-        if p.is_file() and is_asset_file(p)
-    )
+    ``*.star`` that is not a requirements file, sorted. A path that is
+    no directory holds none, and one that cannot be listed is refused:
+    the project it may be would otherwise pass unseen."""
+    path = Path(path)
+    try:
+        entries = list(path.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as e:
+        raise unlistable(path, e, "its asset files are found among its entries") from None
+    return sorted(p for p in entries if is_asset_file(p) and p.is_file())
 
 
 def root_asset(project_dir: Path) -> Path:
@@ -65,6 +73,8 @@ def root_asset(project_dir: Path) -> Path:
             f"no asset file in '{project_dir}': a project holds one "
             f"top-level <name>{RECIPE_EXT}; create it or pass its path",
         )
+    for twin in found:
+        spelled(twin)
     raise AssetError(
         "ambiguous_asset",
         f"'{project_dir}' holds {len(found)} top-level asset files "
@@ -99,4 +109,4 @@ def recipe_of(ir_path: Path) -> Path | None:
     if VARIANT_STEM.search(stem):
         stem = stem.rsplit(".", 1)[0]
     where = home.parent / SUBASSETS_DIR if sub else home.parent
-    return where / f"{stem}{RECIPE_EXT}"
+    return spelled(where / f"{stem}{RECIPE_EXT}")

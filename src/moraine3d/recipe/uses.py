@@ -26,7 +26,7 @@ import warnings
 from dataclasses import dataclass, field
 
 from ..core import asserts as vocab
-from ..core.sources import REQUIREMENTS_EXT
+from ..core.sources import is_requirements_file
 from . import prelude
 
 HOST = "mo"
@@ -280,7 +280,7 @@ def _loaded(tree: ast.Module) -> tuple[set[str], dict[str, int]]:
             a.value for a in call.args[1:]
             if isinstance(a, ast.Constant) and isinstance(a.value, str)
         } | {k.arg for k in call.keywords if k.arg}
-        if str(call.args[0].value).endswith(REQUIREMENTS_EXT):
+        if is_requirements_file(str(call.args[0].value)):
             human |= names
         else:
             agent.update({name: statement.lineno for name in names})

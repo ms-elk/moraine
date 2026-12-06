@@ -40,6 +40,22 @@ def test_a_constant_that_builds_and_judges_is_reported(tmp_path):
     assert result.report(wrote=False)["ok"] is True
 
 
+@pytest.mark.parametrize("spelling", [
+    "asset.requirements.star", "Asset.Requirements.STAR",
+])
+def test_a_requirements_constant_is_the_humans_however_the_load_spells_it(
+    tmp_path, spelling,
+):
+    """DESIGN 5.2: a constant of the requirements file is the human's,
+    which an asset builds against by design. The file is that file
+    however a load spells its name (DESIGN 4.2)."""
+    result = build_recipe(
+        tmp_path, f'load("{spelling}", "W")\nT = 0.1\n' + BODY + _assert("value = W"),
+        write=False, files={"Asset.Requirements.STAR": "W = 2.0\n"},
+    )
+    assert _rows(result) == []
+
+
 def test_a_threshold_computed_from_constants_names_each_of_them(tmp_path):
     """DESIGN 5.2: the number that built the geometry becomes the
     number that judges it, whatever arithmetic lies between."""

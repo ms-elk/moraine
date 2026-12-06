@@ -8,12 +8,18 @@ and knobs have their own ``test_server_*`` files.
 
 import asyncio
 import json
+from pathlib import PurePosixPath
+
+import aiohttp
+import pytest
 
 from moraine3d.app import server as server_mod
 from moraine3d.app import session as session_mod
 from moraine3d.app import supervise as supervise_mod
 from moraine3d.app.server import ClientState, MoraineServer
+from moraine3d.recipe import target as target_mod
 from support import projects
+from support.recipes import folds_case, write_files
 from support.servers import (
     _ASSET,
     _capture_broadcasts,
@@ -25,6 +31,7 @@ from support.servers import (
     _server,
     _StubWS,
     _ws_server,
+    served,
 )
 
 
@@ -56,6 +63,77 @@ def test_asset_content_hash_names_the_revision(tmp_path):
     c.parent.mkdir()
     c.write_text(a.read_text(encoding="utf-8"), encoding="utf-8")
     assert _asset_content_hash({c, b}, root) != h2
+
+
+def test_what_the_build_reads_is_watched_whatever_the_case_of_its_name():
+    """DESIGN 4.2: the watcher follows the files as the build finds
+    them. A requirements file or a `params.json` first written under
+    another spelling than the build named is an edit, and so is a
+    second entry beside a recipe file that differs from it only in
+    case, which the build refuses."""
+    yard = PurePosixPath("/w/yard")
+    watched = {
+        yard / "yard.star", yard / "yard.requirements.star",
+        yard / "params.json", yard / "lib/parts.star", yard / "build/yard.mora",
+    }
+    assert server_mod._watches(watched, yard / "yard.star")
+    assert server_mod._watches(watched, yard / "Yard.Requirements.star")
+    assert server_mod._watches(watched, yard / "Params.JSON")
+    assert server_mod._watches(watched, yard / "Yard.star")
+    assert server_mod._watches(watched, yard / "lib/Parts.STAR")
+    assert not server_mod._watches(watched, yard / "lib/params.json")
+    assert not server_mod._watches(watched, yard / "lib/other.star")
+    assert not server_mod._watches(watched, yard / "build/Yard.mora")
+
+
+async def _next(ws, kind: str, within: float) -> dict | None:
+    """The next message of ``kind`` a tab receives, or None once
+    ``within`` seconds pass without one."""
+    try:
+        async with asyncio.timeout(within):
+            async for frame in ws:
+                message = json.loads(frame.data)
+                if message.get("type") == kind:
+                    return message
+    except TimeoutError:
+        pass
+    return None
+
+
+def test_a_served_recipe_follows_a_twin_added_beside_it_and_removed(tmp_path):
+    """DESIGN 4.2, 7.2: the build and the watcher follow one rule. A
+    recipe file written beside a served one, differing from it only in
+    case, is reported to the tab as the build's refusal, and removing
+    it brings the asset back with no other edit."""
+    if folds_case(tmp_path):
+        pytest.skip("this volume holds one of the two names")
+    part = 'mo.output("p", mo.box(id = "b", size = [1, 1, 1]))\n'
+    project = write_files(tmp_path / "yard", {
+        "yard.star": 'mo.output("a", mo.asset_ref("subassets/Part.star", "p", id = "a"))\n',
+        "subassets/Part.star": part,
+    })
+    twin = project / "subassets" / "part.star"
+
+    async def round_trip(url: str) -> tuple[dict | None, dict | None, dict | None]:
+        async with aiohttp.ClientSession() as http, http.ws_connect(url + "ws") as ws:
+            first = await _next(ws, "asset_updated", 60)
+            refused = None
+            # The watcher arms a moment after the socket answers, so an
+            # edit it missed is written again.
+            for _ in range(12):
+                twin.write_text(part, encoding="utf-8", newline="\n")
+                refused = await _next(ws, "asset_error", 5)
+                if refused is not None:
+                    break
+            twin.unlink()
+            return first, refused, await _next(ws, "asset_updated", 60)
+
+    with served(project, tmp_path / "serve.log") as url:
+        first, refused, back = asyncio.run(round_trip(url))
+    assert first is not None
+    assert refused is not None and refused["error"]["code"] == "ambiguous_name"
+    assert refused["error"]["detail"]["names"] == ["Part.star", "part.star"]
+    assert back is not None
 
 
 def test_watch_death_is_reported(tmp_path, monkeypatch):
@@ -1014,6 +1092,21 @@ def test_a_reload_builds_and_watches_what_the_build_read(tmp_path, monkeypatch):
     assert (tmp_path / "build" / "asset.mora").is_file()
     assert server.asset_payload["outputs"] == {"main": "mt"}
     assert len(server.asset_hash) == 24
+
+
+def test_the_viewer_and_the_cli_name_one_revision(tmp_path):
+    """DESIGN 6: every writer of the hash frames a revision the same
+    way, so the viewer's reload and a command name one revision by one
+    hash, whatever spelling of a path reached a file."""
+    if not folds_case(tmp_path):
+        pytest.skip("a path in another case reaches no file on this volume")
+    project = write_files(tmp_path / "yard", {
+        "yard.star": 'load("lib/parts.star", "leg")\nmo.output("a", leg("a"))\n',
+        "lib/Parts.star": 'def leg(id):\n    return mo.box(id = id, size = [0.1, 1, 0.1])\n',
+    })
+    server = MoraineServer(project / "yard.star")
+    asyncio.run(server._reload_and_broadcast(trigger="startup"))
+    assert server.asset_hash == target_mod.open_target(project / "yard.star").revision_hash()
 
 
 def test_a_reload_names_the_revision_it_built(tmp_path, monkeypatch):

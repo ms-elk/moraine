@@ -13,7 +13,7 @@ from moraine3d.app.cli import main
 from moraine3d.recipe import clean
 from moraine3d.recipe.build import build
 from support.links import link_dir
-from support.recipes import workspace, write_files
+from support.recipes import close_to_listing, folds_case, workspace, write_files
 
 pytestmark = pytest.mark.real_stamp
 
@@ -253,6 +253,59 @@ def test_a_walk_that_cannot_read_a_root_removes_nothing_and_says_so(tmp_path, ca
     assert "'unread'" in out["consumers"]["fix"]
 
 
+@pytest.mark.parametrize("second", ["a2.star", "a.STAR"])
+def test_a_sibling_without_one_root_stops_the_removal(tmp_path, capsys, second):
+    """DESIGN 4.8: a project that holds more than its one root asset
+    has no one root to be read from, so what it reads is unknown. A
+    sibling in that state stops the removal as this project's own
+    would, and the IR its root reached stays until it has one root
+    again."""
+    if second == "a.STAR" and folds_case(tmp_path):
+        pytest.skip("this volume holds one of the two names")
+    ws = _ws(tmp_path)
+    by_a = build(ws / "a" / "a.star")
+    read = [p for p in by_a.written if "c/build" in p.as_posix()]
+    assert read
+    write_files(ws / "a", {second: A % "2.0"})
+    out = _run(["build", str(ws / "c")], capsys)
+    assert "removed" not in out and all(p.is_file() for p in read)
+    assert out["blocked"]["assets"] == sorted([f"a/{second}", "a/a.star"])
+    assert "'a' holds more than one" in out["blocked"]["fix"]
+    (ws / "a" / second).unlink()
+    out = _run(["build", str(ws / "c")], capsys)
+    assert "blocked" not in out and all(p.is_file() for p in read)
+
+
+def test_a_directory_that_cannot_be_listed_leaves_the_rest_asked(tmp_path, monkeypatch, capsys):
+    """DESIGN 4.8, 6: a directory that cannot be listed stops the
+    removal and is named. The projects that can be read are still
+    asked, so the report keeps the consumers it found."""
+    ws = _ws(tmp_path)
+    write_files(ws / "hidden", {"hidden.star": BLOCK})
+    _run(["build", str(ws / "a")], capsys)
+    close_to_listing(monkeypatch, "hidden")
+    out = _run(["build", str(ws / "c")], capsys)
+    assert out["consumers"]["projects"] == ["a"]
+    assert out["blocked"]["directories"] == ["hidden"] and "removed" not in out
+
+
+def test_a_sibling_that_cannot_be_listed_stops_the_removal(tmp_path, monkeypatch, capsys):
+    """DESIGN 4.8: a directory that cannot be listed stops the removal,
+    since it may be a project whose root reaches what this build would
+    remove. The report names the directory and what lifts it."""
+    ws = _ws(tmp_path)
+    build(ws / "c" / "subassets" / "x.star")
+    alone = ws / "c" / "build" / "subassets" / "x.mora"
+    close_to_listing(monkeypatch, "a")
+    out = _run(["build", str(ws / "c")], capsys)
+    assert "removed" not in out and alone.is_file()
+    assert out["blocked"]["directories"] == ["a"] and "files" not in out["blocked"]
+    assert "listable" in out["blocked"]["fix"]
+    monkeypatch.undo()
+    monkeypatch.setattr(clean, "FRESH_S", 0.0)
+    assert [p.name for p in build(ws / "c" / "c.star").swept.removed] == ["x.mora"]
+
+
 def test_a_file_written_a_moment_ago_is_left_for_a_later_build(tmp_path, monkeypatch):
     """DESIGN 4.8: a file written within the last minute is left. A
     build writes its closure file by file, so a variant can land
@@ -272,9 +325,9 @@ def test_a_file_written_a_moment_ago_is_left_for_a_later_build(tmp_path, monkeyp
 
 def test_a_file_is_kept_under_any_spelling_of_its_name(tmp_path):
     """DESIGN 4.8: what no root reaches is removed, and a file a root
-    reaches is kept however the path to it is spelled. The supported
-    filesystems fold case, and a name written through another spelling
-    is the same file."""
+    reaches is kept however the path to it is spelled. On a volume
+    that folds case a name written through another spelling is the
+    same file."""
     project = write_files(tmp_path / "yard", {"yard.star": BLOCK}).resolve()
     result = build(project / "yard.star")
     [written] = result.written
@@ -282,6 +335,21 @@ def test_a_file_is_kept_under_any_spelling_of_its_name(tmp_path):
     swept = clean.sweep(project, {spelled}, remove=True)
     assert swept.removed == [] and swept.stale == []
     assert written.is_file()
+
+
+def test_the_ir_a_renamed_root_left_is_another_file_where_case_is_kept(tmp_path, monkeypatch):
+    """DESIGN 4.8: a file no root reaches is removed. On a volume that
+    keeps case, the IR of a root since renamed in case alone is not
+    the IR the root now writes."""
+    if folds_case(tmp_path):
+        pytest.skip("this volume holds one of the two names")
+    monkeypatch.setattr(clean, "FRESH_S", 0.0)
+    project = write_files(tmp_path / "yard", {"yard.star": BLOCK}).resolve()
+    [old] = build(project / "yard.star").written
+    (project / "yard.star").rename(project / "Yard.star")
+    result = build(project / "Yard.star")
+    assert result.swept.removed == [old] and not old.exists()
+    assert [p.name for p in result.written] == ["Yard.mora"]
 
 
 # -- who reads the project -------------------------------------------------------

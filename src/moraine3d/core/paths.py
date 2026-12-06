@@ -15,7 +15,7 @@ from pathlib import Path
 
 from platformdirs import user_cache_path
 
-from ..errors import MoraineError
+from ..errors import BuildError, MoraineError
 
 # Cache Directory Tagging standard (https://bford.info/cachedir/): the
 # tag marks the dir as Moraine's deletable cache, and tag-honoring
@@ -74,6 +74,53 @@ def is_redirect(p: Path | str) -> bool:
     named after the bucket would otherwise carry a write or the purge
     into an arbitrary target tree."""
     return os.path.islink(p) or os.path.isjunction(p)
+
+
+def unlistable(directory: Path, error: OSError, why: str) -> BuildError:
+    """The refusal of a directory whose entries cannot be read (DESIGN
+    4.2). ``why`` says what was looked for in them: left unsaid, a file
+    not looked for reads as a file that is not there. The report shows
+    the directory's name and the system's reason, never where the
+    workspace sits."""
+    return BuildError(
+        "directory_unreadable",
+        f"cannot list '{directory.name}/' ({error.__class__.__name__}: "
+        f"{error.strerror}); {why} - make the directory listable",
+        directory=directory.name,
+    )
+
+
+def spelled(path: Path | str) -> Path:
+    """``path`` as its directory spells it (DESIGN 4.2): the entry whose
+    name matches whatever its case, or ``path`` itself where the
+    directory holds none. Two entries that differ only in case are
+    refused, and so is a directory that cannot be listed. The first
+    refusal carries the entries as ``paths`` for a watcher, outside the
+    report."""
+    path = Path(path)
+    wanted = path.name.casefold()
+    try:
+        with os.scandir(path.parent) as entries:
+            found = sorted(e.name for e in entries if e.name.casefold() == wanted)
+    except (FileNotFoundError, NotADirectoryError):
+        return path
+    except OSError as e:
+        raise unlistable(
+            path.parent, e,
+            f"'{path.name}' is found whatever its case, which takes the "
+            f"directory's entries",
+        ) from None
+    if len(found) > 1:
+        both = " and ".join(f"'{name}'" for name in found)
+        error = BuildError(
+            "ambiguous_name",
+            f"'{path.parent.name}/' holds {both}, names that differ only in "
+            f"case; keep one - a volume that folds case holds only one",
+            names=found,
+        )
+        error.paths = frozenset(path.parent / name for name in found)
+        raise error
+    return path.parent / found[0] if found else path
 
 
 def preview_dir() -> Path:

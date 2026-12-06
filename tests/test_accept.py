@@ -13,7 +13,7 @@ from moraine3d.app import server as server_mod
 from moraine3d.app import supervise as supervise_mod
 from moraine3d.app.server import ClientState, MoraineServer
 
-from support.recipes import workspace, write_files
+from support.recipes import folds_case, workspace, write_files
 
 ASSET = (
     'h = mo.param("height", 2.0, min = 1.0, max = 3.0)\n'
@@ -128,6 +128,39 @@ def test_a_second_accept_moves_only_its_own_line(tmp_path, monkeypatch):
     assert [(a, b) for a, b in zip(before, after) if a != b] == [
         (b'"rough": 0.9', b'"rough": 0.25')
     ]
+
+
+def test_accept_writes_the_file_the_directory_holds(tmp_path, monkeypatch):
+    """DESIGN 4.2: `params.json` matches whatever its case, so an accept
+    rewrites the file the project holds and leaves no second one beside
+    it on a volume that keeps case."""
+    held = {"Params.json": '{\n"rough": 0.9\n}\n'}
+    server, ws, project = _serve(tmp_path, monkeypatch, held)
+    asyncio.run(server._set_param(ws, {"params": {"height": 2.5}}))
+    asyncio.run(server._accept(ws, {"type": "accept"}))
+    assert sorted(p.name for p in project.iterdir() if p.suffix == ".json") == [
+        "Params.json"
+    ]
+    assert (project / "Params.json").read_bytes() == (
+        b'{\n"height": 2.5,\n"rough": 0.9\n}\n'
+    )
+
+
+def test_an_accept_into_two_spellings_of_the_file_is_refused(tmp_path, monkeypatch):
+    """DESIGN 4.2, 7.2: two entries answering to `params.json` are
+    refused, and the refusal reaches the accepting tab like any other:
+    nothing is written and the tab keeps its preview."""
+    if folds_case(tmp_path):
+        pytest.skip("this volume holds one of the two names")
+    held = b'{\n"rough": 0.9\n}\n'
+    server, ws, project = _serve(tmp_path, monkeypatch, {"params.json": held.decode()})
+    asyncio.run(server._set_param(ws, {"params": {"height": 2.5}}))
+    (project / "Params.json").write_bytes(b"{\n}\n")
+    asyncio.run(server._accept(ws, {"type": "accept"}))
+    assert ws.messages("accepted") == []
+    assert "'Params.json' and 'params.json'" in ws.sent[-1]["error"]["message"]
+    assert (project / "params.json").read_bytes() == held
+    assert server.clients[ws].overrides == {"height": 2.5}
 
 
 def test_accept_drops_the_line_of_an_id_no_knob_declares(tmp_path, monkeypatch):
