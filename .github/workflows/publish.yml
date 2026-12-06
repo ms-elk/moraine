@@ -12,24 +12,9 @@ on:
 
 jobs:
   test:
-    # Publishing is gated on every supported OS (the project ships
-    # Windows + macOS support), not just the build runner's.
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Run tests
-        run: |
-          python -m pip install .[dev]
-          python -m pytest -q
+    # Publishing is gated on every supported OS, not just the build
+    # runner's.
+    uses: ./.github/workflows/test.yml
 
   build:
     needs: test
