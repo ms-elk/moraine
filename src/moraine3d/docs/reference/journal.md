@@ -42,9 +42,14 @@ Layout is one file, two sections:
   a subject-side observation (the asset, the human, the design:
   true regardless of tool version) carries **no stamp**.
   `[moraine <version>]` marks an observation of this version's
-  behavior. Its consumer is the next upgrade: re-read it then.
+  behavior. Re-read these observations at the next upgrade. The
+  retirement pass counts them in `journals.entries` and omits them
+  from `journal_review`.
   `[moraine <version>, workaround]` marks a version-bound limit (a
   bug, a diagnosis of tool behavior, and what was done about it).
+  Also use this stamp when you substitute a check because no current
+  assert expresses a measurable requirement, or change a construction
+  to work around an operator limit.
   Write the symptom so it can be re-verified. Whatever a product fix
   would make false carries a stamp. A workaround stamp may carry a
   **claim key** (`[moraine <version>, workaround: <key>]`, one
