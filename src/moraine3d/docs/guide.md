@@ -172,11 +172,11 @@ the seed as a contact sheet — read `moraine docs variation-grid` first.
 The stages: `moraine serve` on the workspace root first, once a
 project holds an asset file (backgrounded; one per workspace —
 `port_in_use` names the holder: this workspace's is the one to use,
-another's means `--port`; it opens the human's viewer if none is
-watching, on the project the human picks) → subject
-(against {#scope}) → public surface ({#public}) → asserts → geometry
-→ materials → knobs declared and swept. Rules that keep the middle
-stages working:
+another's means `--port`; it opens the human's default browser if none
+is watching, on the project the human picks; with an in-app browser,
+pass `--no-open` and open the URL there) → subject (against {#scope})
+→ public surface ({#public}) → asserts → geometry → materials → knobs
+declared and swept. Rules that keep the middle stages working:
 
 - **Author assert-first** — the test-first habit, applied to assets.
   Before building geometry, write every verifiable requirement of the

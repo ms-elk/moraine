@@ -116,6 +116,12 @@ values under `params_given`. The report's
 shot is still current; the human's display may lag until it does;
 `validate` / `stats` carry the same word under `serve`).
 
+**An in-app browser.** When your app shows the human a browser you
+drive, serve with `--no-open` and open the served URL there. Shoot
+once the tab reads `connected`, on first open and after a server
+restart alike: a shot that finds no tab connected opens the human's
+default browser instead. The tab shoots while hidden.
+
 **No display.** A headless browser tab is a viewer like any other:
 start a Chrome or Chromium on the served URL and keep it running
 (`<chrome> --headless=new --enable-unsafe-swiftshader
