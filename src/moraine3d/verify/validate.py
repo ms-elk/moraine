@@ -182,8 +182,9 @@ def validate_value(value: Value) -> list[dict]:
         _check(
             "no_degenerate_tris", degen == 0,
             f"{degen} triangle(s) thinner than {DEGEN_HEIGHT_TOL:g} m; usually "
-            f"exactly-coplanar boolean operands, duplicate points, or a "
-            f"collapsed scale",
+            f"exactly-coplanar boolean operands (embed a joined part >= 1 mm, "
+            f"overshoot a cutter past the face it cuts), duplicate points, or "
+            f"a collapsed scale",
             count=degen,
         )
     )

@@ -22,7 +22,7 @@ this guide routes to catches it), or it changes the **subject,
 structure, or public surface** before building starts, or it is
 needed **every session** — everything else lives in `moraine docs`,
 `--help`, or the error channel.
-<!-- budget: 435 lines -->
+<!-- budget: 405 lines -->
 
 ## What can and cannot be built {#scope}
 
@@ -36,19 +36,11 @@ cylinder, sphere, grid) shaped by displacement, extrusion,
 revolution, booleans, chamfers, and instancing. Check the subject
 against what has **no operator** before committing to it:
 
-- A drawn outline turns around +Y with `revolve` (cones, tapers,
-  turned profiles, a part turn by `arc_deg`) and runs along a line
-  or a polyline with `sweep`; neither takes an outline with a hole,
-  which is two solids and a `boolean`.
-- Outputs must be closed solids: an open surface (a `grid`, a
-  displaced sheet) cannot be an output, so terrain is a displaced
-  sheet **plus the `extrude` that closes it**; a scatter *target*
-  may stay open.
-- Curved or coaxial mating, placement on displaced terrain, and
-  placing an `asset_ref`'d kit have no op — those transforms stay
-  authored, so a composite asset's positioning falls entirely there.
-  No texture compositing (one source per slot), no `scatter` masks,
-  alpha-only transparency.
+- Neither `revolve` nor `sweep` takes an outline with a hole, which
+  is two solids and a `boolean`.
+- Curved or coaxial mating and placement on displaced terrain have
+  no op — those transforms stay authored. No texture compositing
+  (one source per slot), no `scatter` masks, alpha-only transparency.
 - Sculptural form — quality living in vertex-level nuance, no
   nameable degree of freedom — is out of scope by design: say so
   rather than approximating it.
@@ -62,14 +54,15 @@ the plan commits (each row's limit changes plans, not parameters):
 | rest a part on a surface | `place` | on-top only, single horizontal plane |
 | butt / fit / dock faces | `mate` + `mated` | planar face sets; a contained joint stays authored, checked by `mated` `mode: "contained"` |
 | select faces | *Face predicates* | triangles, not logical faces; groups drop on topology rebuilds |
-| repeat parts | `array` / `scatter` | transform frame; an `array` of `count` 0 leaves its output absent; stochastic outputs cannot become knobs |
-| terrain / relief | `grid`, `noise_displace`, `extrude`, `boolean` | open surfaces cannot be outputs |
+| repeat parts | `array` / `scatter` | transform frame; an `array` of `count` 0 leaves its output absent |
+| terrain / relief | `grid`, `noise_displace`, `extrude`, `boolean` | an output is a closed solid: terrain is a displaced sheet plus the `extrude` that closes it; a scatter *target* may stay open |
 | chamfer edges | `bevel` | convex solids only |
 | turn a rotational part | `revolve` | an open profile closes to the axis, a ring / torus is `closed = True`; `segments` steps span `arc_deg`, not the circle |
 | run a profile along a path | `sweep` | the section never twists about the path, so a loop must bring it back unturned (a planar one does); the solid may not touch itself away from a bend |
 | texture a surface | *patterns* + `unwrap` | box/planar projection only; one source per slot |
 | assign materials | `material` | name is the export identity; a factor knob on a shared name is never live |
 | place another project's asset | `asset_ref` | an override reaching a material needs `material_rename` |
+| declare a knob | `knobs` | only a `material` factor or a `seed` handed its knob whole, by one top-level call, can get a live control, and other knobs wait for Apply; an accepted value outranks your default |
 | state a requirement relative to a knob or another part | `offset` + `requirements` | `mo.assert_offset` reads one output's position from another's along one axis, not a size, a copy, or a face; a threshold is a number, and `param_value` takes a `scale` and an `offset` and no other arithmetic — substitute what neither states, and say which; a part the human made optional is declared with `mo.optional` |
 
 ## Workspace & projects {#workspace}
@@ -146,19 +139,10 @@ so test each candidate against what fails silently:
 
 Repetition belongs to the placing side: a kit exposes its unit, a
 consumer sets the count with its own `array` — one `array` per
-output, all reading one count in the consumer's recipe. The viewer
-builds a control per knob, and its cost follows how the knob is
-written: a name bound once and handed whole to one `material` factor
-or one `seed` by a top-level call is live (a slider that repaints, a
-reroll); any other use — arithmetic, a list, a second use, a
-function, an `overrides` — is a field behind Apply that rebuilds the
-recipe. Write the knobs you want live that way. A preview is visible
-only in the tab that scrubs it — never a `screenshot` or another tab.
-The human lands a pick with Accept, which writes `params.json`:
-**never edit that file**. Its values outrank your defaults
-(`validate` names them under `params_accepted`): when a default of
-yours must take effect, ask the human to Reset to defaults in the
-panel.
+output, all reading one count in the consumer's recipe. A value
+previewed in the viewer stays in its own tab — never a `screenshot`
+or another tab. The human lands a pick with Accept, which writes
+`params.json`: **never edit that file**.
 
 For taste over a stochastic stream ("show me a few options"), sweep
 the seed as a contact sheet — read `moraine docs variation-grid` first.
@@ -227,32 +211,28 @@ declared and swept. Rules that keep the middle stages working:
   transcription; proceeding without the answer, say so in the
   report. A failing human-owned assertion means fix the geometry,
   not the constraint.
-- **Tag, don't index**: reference element sets by `tag` (a predicate
-  fixed into the graph as a named face group) — the selection
-  re-evaluates under upstream edits; an index list silently goes
-  stale. Pick robust thresholds against the faces a later `boolean`
-  may add (a surviving group can silently change in *what it
-  matches*) and against curvature — `{"normal_y": {"gt": 0.9}}`
-  reads "points up" on planar outputs; a cylinder's stepped normals
-  slip it, so pair with `center_*`. Tag **after** topology rebuilds
-  ({#breakage}). On an instanced output the predicate reads the
-  prototype's local frame; pick the copy by index downstream
-  (`instance` / `face_instance`).
+- **A tag names the faces its predicate selects**: pick robust
+  thresholds against the faces a later `boolean` may add (a
+  surviving group can silently change in *what it matches*) and
+  against curvature — `{"normal_y": {"gt": 0.9}}` reads "points up"
+  on planar outputs; a cylinder's stepped normals slip it, so pair
+  with `center_*`. Tag **after** topology rebuilds ({#breakage}). On
+  an instanced output the predicate reads the prototype's local
+  frame; pick the copy by index downstream (`instance` /
+  `face_instance`).
 - **Place and mate by face, not arithmetic**: to rest a part, tag the
-  surface and use `place`; to butt, fit, or dock, tag both faces and
-  use `mate`, with sibling outputs of the same assembly riding along
-  as `[anchor, part, leader]`. A position you compute follows a knob
-  too, but it restates where you believe the face is; the op reads
-  the face the evaluation built. The op constructs the relation and
-  the assertion (`contact` / `mated`) declares it from the evaluated
-  outputs; the assertion outlives a later replacement of the op, so
-  write both. An arrayed anchor is
-  no reason to fall back to arithmetic: tag the prototype and pass
-  `instance = <copy index>`. A joint a `boolean` union consumes
-  before any output cannot carry `mated` — there `mate`'s structured
-  errors and the boolean margins are the guard. A contained joint's
-  position is design intent — no op solves it; author the transform
-  and declare it with `mated` `mode: "contained"`.
+  surface and use `place`; to register two faces to each other, tag
+  both and use `mate`, with sibling outputs of the same assembly
+  riding along as `[anchor, part, leader]`. A position you compute
+  follows a knob too, but it restates where you believe the face is;
+  the op reads the face the evaluation built. The op constructs the
+  relation and the assertion (`contact` / `mated`) declares it from
+  the evaluated outputs; the assertion outlives a later replacement of
+  the op, so write both. An arrayed anchor is no reason to fall back
+  to arithmetic: tag the prototype and pass `instance = <copy index>`.
+  A joint a `boolean` union consumes before any output cannot carry
+  `mated` — there `mate`'s structured errors and the boolean margins
+  are the guard.
 - **Query when a number must be read, not designed**: `moraine query`
   interrogates the evaluated asset with the tag vocabulary — its
   debugger. Query what a tag actually catches (a sliver invisible to
@@ -308,12 +288,8 @@ declared and swept. Rules that keep the middle stages working:
   is silent: a boolean output with **no** material gets no
   `flat_shading` warning, so an untextured curved part still needs
   its `smooth_normals`.
-- **Boolean margins**: union operands must clearly overlap (≥ 1 mm
-  embed) or clearly protrude; a cutter must clearly overshoot the
-  faces it cuts. Exactly-coplanar contact breeds degenerate sliver
-  triangles (`validate` flags them at the source, judged relative to
-  shape, so a pass survives `asset_ref` transforms). **Embed, never
-  butt-join; overshoot, never kiss.**
+- **Boolean margins**: embed ≥ 1 mm, never butt-join; overshoot,
+  never kiss (the discipline: `moraine docs boolean`).
 - **Symptoms surface downstream of causes**: a broken input flows
   through later ops and fails somewhere else. The kernels refuse the
   known cases loudly (an inverted `extrude` direction, `bevel` on
@@ -323,18 +299,12 @@ declared and swept. Rules that keep the middle stages working:
 
 ## The look {#look}
 
-- Pipeline per part: geometry → `unwrap` (UVs) → `material` as the
-  **last** node, after any topology rebuild ({#breakage}).
-- `material` `name` is the export identity: reuse one name+params
-  across parts to share the material (one draw state); same name
-  with different params fails `validate`. An `overrides` that
-  reaches a referenced kit's material changes its content under the
-  kit's name — give that use its own identity with
-  `material_rename = {"<kit name>": "<this use's name>"}` on the
-  `asset_ref`. When the engine target has a material budget, declare
-  it for the asset you export: `mo.budget(materials = N)` in its
-  requirements file gates `validate`; an undeclared budget is not
-  checked (`moraine docs budgets`).
+- Reuse one `material` name+params across parts to share the
+  material (one draw state). When the engine target has a material
+  budget, declare it for the asset you export:
+  `mo.budget(materials = N)` in its requirements file gates
+  `validate`; an undeclared budget is not checked
+  (`moraine docs budgets`).
 - Set factors before reaching for textures — a factor is free, a
   texture costs cache and GLB bytes. Texture values are LINEAR
   (colors too — no sRGB math in assets).
@@ -342,8 +312,8 @@ declared and swept. Rules that keep the middle stages working:
   normal shade identically at any depth, so an opening or recess
   reads only through a material difference — and parts sharing one
   material must not sit edge to edge on screen, or they merge into
-  one shape. `emissive` adds brightness, not light or transparency;
-  never model colored layers as concentric opaque solids.
+  one shape. `emissive` is not transparency: never model colored
+  layers as concentric opaque solids.
 - The patterns that keep large surfaces legible are in the
   reference: `moraine docs patterns`, read before texturing one.
 

@@ -75,6 +75,14 @@ def test_near_degenerate_sliver_fails_locally():
     assert "thinner" in c["fix"] and "coplanar" in c["fix"]
 
 
+def test_degenerate_fix_names_the_boolean_margins():
+    """The fix is the shortest path to one (DESIGN §8.2): where coplanar
+    boolean operands are the usual cause, it says to embed or
+    overshoot."""
+    c = _by_name(validate_value(_one_triangle(1e-10)))["no_degenerate_tris"]
+    assert "embed" in c["fix"] and "overshoot" in c["fix"]
+
+
 def test_near_degenerate_bar_leaves_thin_but_honest_triangles():
     checks = _by_name(validate_value(_one_triangle(1e-7)))
     assert checks["no_degenerate_tris"]["ok"] is True

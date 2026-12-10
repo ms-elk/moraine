@@ -327,11 +327,14 @@ slider increment only.
   hands declare a knob in the root and pass its value on in the
   reference's `overrides`. A sibling project's accepted values reach
   every asset that references it and does not override them.
-- The viewer draws a control per knob. A knob whose value is handed
-  whole to one operator param, by a call the file's top level makes
-  once, gets a live control where that param is a `material` factor
-  (a slider that repaints as it moves) or a `seed` (a reroll). The
-  name is bound once and written once:
+- The viewer draws a control per knob. A knob can get a live control
+  only where its value is handed whole to one operator param, by a
+  call the file's top level makes once, and that param is a
+  `material` factor (a slider that repaints as it moves) or a `seed`
+  (a reroll). A factor knob whose declared range reaches outside the
+  factor's own (a `roughness` past 0..1), or whose material name
+  another part shares, stays a staged field. The name is bound once
+  and written once:
 
   ```python
   r = mo.param("rough", 0.5, min = 0.0, max = 1.0)
@@ -340,8 +343,7 @@ slider increment only.
 
   Any other use (arithmetic, inside a list, a second use, a
   condition, a function, a loop, an `overrides`, a threshold's
-  `mo.param_value`) is a staged field behind Apply, which rebuilds
-  the recipe under the value.
+  `mo.param_value`) is a staged field behind Apply.
 
 ### refusals (what the build says no to)
 
