@@ -22,7 +22,7 @@ this guide routes to catches it), or it changes the **subject,
 structure, or public surface** before building starts, or it is
 needed **every session** — everything else lives in `moraine docs`,
 `--help`, or the error channel.
-<!-- budget: 442 lines -->
+<!-- budget: 435 lines -->
 
 ## What can and cannot be built {#scope}
 
@@ -105,11 +105,10 @@ separately and a consumer can `array` the unit; publish the finished
 run and it cannot), and the face groups those outputs carry are part
 of the surface — consumers `place`/`mate` against them: publish a
 tag on every face a consumer will seat or dock against (an untagged
-kit makes each consumer re-tag it); a renamed tag or topology
-rebuild upstream of a root output breaks them. Each named output is
-also one named child in the engine hierarchy at export, so
-granularity is a hierarchy and draw-call decision too. Export writes
-the children by name: the order of declaration means nothing.
+kit makes each consumer re-tag it). Each named output is also one
+named child in the engine hierarchy at export, so granularity is a
+hierarchy and draw-call decision too. Export writes the children by
+name: the order of declaration means nothing.
 
 Counts are choices, not defaults — the asset is real-time content:
 spend triangles where the silhouette or a close view needs them and
@@ -126,9 +125,6 @@ so test each candidate against what fails silently:
 - Assert the joints it moves — else a slider breaks one while
   `validate` stays green. A knob whose bad values fail loudly takes a
   narrowed range.
-- A `material` factor knob on a name several parts share goes to
-  every use of the name: one left out is one name with two contents,
-  which fails `validate`.
 - The valid range is one contiguous interval (no islands; a vector
   param needs all components valid together), and the knob shows in
   the asset's *assembled* outer form — a kit's interior knobs vanish
@@ -141,12 +137,12 @@ so test each candidate against what fails silently:
   accept, not a slider-friendly one. Sweeps only catch loud failures:
   a rotation `array` closing a full turn has exactly one valid
   `count`; below it the ring is incomplete and `validate` stays green.
-- A `material` factor knob moves no geometry, so a sweep sees nothing
-  at any value: only pixels check its range. Shoot both ends and a
-  value between (`moraine screenshot --param <id>=<value>`, the
-  recipe untouched), and confirm neighboring values differ — a
-  saturated range looks right at both ends. The map's minimum times
-  the factor floor is the effective floor.
+- A sweep cannot judge a `material` factor knob's visual range.
+  Shoot both ends and a value between
+  (`moraine screenshot --param <id>=<value>`, the recipe untouched),
+  and confirm neighboring values differ — a saturated range looks
+  right at both ends. The map's minimum times the factor floor is
+  the effective floor.
 
 Repetition belongs to the placing side: a kit exposes its unit, a
 consumer sets the count with its own `array` — one `array` per
@@ -270,21 +266,21 @@ declared and swept. Rules that keep the middle stages working:
   on declared param ids, never a copy of the file with one number
   changed. Asserts inside a sub-asset keep gating in every consuming
   root's `validate`. A reference is a monorepo dependency, not a
-  package: when you change a shared asset, fix every consuming root
-  in the same edit and prove it with a workspace-root `validate`.
-  Contracts and limits: `moraine docs asset_ref`.
+  package: when changing a shared asset, fix every consumer in the
+  same edit and validate the workspace root. Contracts and limits:
+  `moraine docs asset_ref`.
 
 ## Copies {#copies}
 
 - Instancing stays instancing: `array`/`scatter` emit prototype +
-  transforms. Never bake copies by hand. `bake_instances` is
-  sanctioned exactly where the next op needs a real mesh — a
-  `boolean` cutter, a `place`d or scattered Instances output, an
-  anchor spanning arrayed copies, any other mesh-only input (the
-  rule is the need, not the list). Everything else stays instanced
-  through export (transform the prototype *before* the array node,
-  never bake after it); `export --bake-instances` is a per-export
-  delivery choice, never a reason for an in-graph bake.
+  transforms. `bake_instances` is sanctioned exactly where the next
+  op needs a real mesh — a `boolean` cutter, a `place`d or scattered
+  Instances output, an anchor spanning arrayed copies, any other
+  mesh-only input (the rule is the need, not the list). Everything
+  else stays instanced through export (transform the prototype
+  *before* the array node, never bake after it);
+  `export --bake-instances` is a per-export delivery choice, never a
+  reason for an in-graph bake.
 - Copies that differ (a per-copy look, a subset picked by seed) leave
   instancing: separate outputs lose `count` and `every`, one merged
   mesh is unchecked inside ({#done}). Report which you chose.
@@ -293,16 +289,15 @@ declared and swept. Rules that keep the middle stages working:
   some values by nature, so it makes a poor knob, and a scattered
   field's requirements go through `every`, never one lucky seed.
 - Checks over an instanced output default to the **union** of its
-  copies (`contact` is existential — one near copy passes for all).
-  Write `every = [name]` on `contact` and `mated`, `every = True`
-  on `extent` when you mean every copy, `self = True` on `clearance`
-  for spacing between copies. An `unchecked` count in a report is an
-  entry that did not: quantify it, or report why not. Overlap that
-  *is* the
-  construction — a unit embedding into its neighbor, copies weaving
-  freely — is a declared `embedded` (`connected` for one continuous
-  run), whose `min` also fails copies drifting *apart* — the direction
-  no overlap check sees. A positioned copy gets `mated` on its faces.
+  copies. Write `every = [name]` on `contact` and `mated`,
+  `every = True` on `extent` when you mean every copy, `self = True`
+  on `clearance` for spacing between copies. An `unchecked` count in
+  a report is an entry that did not: quantify it, or report why not.
+  Overlap that *is* the construction — a unit embedding into its
+  neighbor, copies weaving freely — is a declared `embedded`
+  (`connected` for one continuous run), whose `min` also fails copies
+  drifting *apart* — the direction no overlap check sees. A
+  positioned copy gets `mated` on its faces.
 
 ## How meshes break {#breakage}
 
@@ -360,9 +355,7 @@ cheapest first.
 1. `moraine validate` — the built-in checks (contract: `moraine docs
    checks`) plus your asserts, which gate the same way; run it first.
    The report is counts and the failing entries; `--full` adds the
-   asset's green ones. After editing a project that other projects reference,
-   validate the **workspace root** — the sweep is the only check that
-   reaches the consumers (`not_swept` names assets it could not).
+   asset's green ones.
 2. `moraine stats` — verts/tris/bounds, for reading; a dimension
    that must hold is an `extent` assert (it and the ground checks
    measure actual vertices, where an instanced output's stats
