@@ -59,7 +59,8 @@ the plan commits (each row's limit changes plans, not parameters):
 | assign materials | `material` | name is the export identity; a factor knob on a shared name is never live |
 | place another project's asset | `asset_ref` | an override reaching a material needs `material_rename` |
 | declare a knob | `knobs` | only a `material` factor or a `seed` handed its knob whole, by one top-level call, can get a live control, and other knobs wait for Apply; an accepted value outranks your default |
-| state a requirement relative to a knob or another part | `offset` + `requirements` | `mo.assert_offset` reads one output's position from another's along one axis, not a size, a copy, or a face; a threshold is a number, and `param_value` takes a `scale` and an `offset` and no other arithmetic — substitute what neither states, and say which; a part the human made optional is declared with `mo.optional` |
+| state a requirement relative to a knob or another part | `offset` + `requirements` | `mo.assert_offset` reads one output's position from another's along one axis, not a size, a copy, or a face — substitute what cannot be stated, and say which |
+| leave out a part the human made optional | `requirements` | declared with `mo.optional` |
 
 ## Workspace & projects {#workspace}
 
