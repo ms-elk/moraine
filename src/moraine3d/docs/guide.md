@@ -22,7 +22,7 @@ this guide routes to catches it), or it changes the **subject,
 structure, or public surface** before building starts, or it is
 needed **every session** — everything else lives in `moraine docs`,
 `--help`, or the error channel.
-<!-- budget: 405 lines -->
+<!-- budget: 409 lines -->
 
 ## What can and cannot be built {#scope}
 
@@ -339,6 +339,10 @@ cheapest first.
 Acceptance is the human's; your report is what they decide on. Say
 which tier proved each claim, and when you did not look, say so —
 "validate green, not shot" is a true report, "verified" is not.
+Where applicable, report substituted claims, changed requirements
+lines (before and after), assumed datums, how you represented
+differing copies and what checks you lost, and why anything
+remains `unchecked`.
 
 **What green does not prove.** `validate` proves the checks it lists
 — not visual usefulness, and not every structural property. Still
