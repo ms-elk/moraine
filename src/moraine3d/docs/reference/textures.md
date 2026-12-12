@@ -156,7 +156,9 @@ in size: they pack into the glTF metallicRoughness texture G/B
 channels at the GLB edge. Texture values multiply factors,
 exactly as in glTF, and are quantized to 8 bits at export, silently
 clipping values above 1.0; for a darkening multiplier map, set the
-brightest value to 1.0. `name` is required and is the exported material
+brightest value to 1.0. A value that is one number over the whole
+surface is a factor: a factor costs nothing, a texture costs cache
+and GLB bytes. `name` is required and is the exported material
 identity: identical content (name + factors + textures) dedups into
 one glTF material (one draw state shared by every part binding it),
 one name with two contents fails plain `validate`

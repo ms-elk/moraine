@@ -18,7 +18,7 @@ This guide carries the rules that must shape an asset *before* the
 tool can speak; the reference carries the contracts to consult while
 composing, and everything else lives in `--help` or the error
 channel.
-<!-- budget: 431 lines of 70 columns -->
+<!-- budget: 420 lines of 70 columns -->
 
 ## What can and cannot be built {#scope}
 
@@ -56,7 +56,8 @@ the plan commits (each row's limit changes plans, not parameters):
 | turn a rotational part | `revolve` | an open profile closes to the axis, a ring / torus is `closed = True`; `segments` steps span `arc_deg`, not the circle |
 | run a profile along a path | `sweep` | the section never twists about the path, so a loop must bring it back unturned (a planar one does); the solid may not touch itself away from a bend |
 | texture a surface | *patterns* + `unwrap` | box/planar projection only; one source per slot |
-| assign materials | `material` | name is the export identity; a factor knob on a shared name is never live |
+| plan surface colors | `material` | an opening or recess may not read by depth alone: where it must read, give it a material difference; parts sharing one material must not sit edge to edge on screen, or they merge into one shape; `emissive` is not transparency: never model colored layers as concentric opaque solids |
+| assign materials | `material` | name is the export identity; colors are linear, no sRGB math; a factor knob on a shared name is never live; when the engine target has a material budget, declare it (`moraine docs budgets`), or nothing checks it |
 | place another project's asset | `asset_ref` | an override reaching a material needs `material_rename` |
 | declare a knob | `knobs` | only a `material` factor or a `seed` handed its knob whole, by one top-level call, can get a live control, and other knobs wait for Apply; an accepted value outranks your default |
 | state a requirement relative to a knob or another part | `offset` + `requirements` | `mo.assert_offset` reads one output's position from another's along one axis, not a size, a copy, or a face — substitute what cannot be stated, and say which |
@@ -289,26 +290,6 @@ declared and swept. Rules that keep the middle stages working:
   non-convex input, displacing a flat-shaded mesh) — when an op
   refuses, fix the input it names; never work around it in a way
   that re-silences the defect.
-
-## The look {#look}
-
-- Reuse one `material` name+params across parts to share the
-  material (one draw state). When the engine target has a material
-  budget, declare it for the asset you export:
-  `mo.budget(materials = N)` in its requirements file gates
-  `validate`; an undeclared budget is not checked
-  (`moraine docs budgets`).
-- Set factors before reaching for textures — a factor is free, a
-  texture costs cache and GLB bytes. Texture values are LINEAR
-  (colors too — no sRGB math in assets).
-- Legibility comes from materials, not geometry: faces with the same
-  normal shade identically at any depth, so an opening or recess
-  reads only through a material difference — and parts sharing one
-  material must not sit edge to edge on screen, or they merge into
-  one shape. `emissive` is not transparency: never model colored
-  layers as concentric opaque solids.
-- The patterns that keep large surfaces legible are in the
-  reference: `moraine docs patterns`, read before texturing one.
 
 ## When is it done {#done}
 
