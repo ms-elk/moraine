@@ -136,7 +136,9 @@ the page got WebGL, since a page without it never connects. One tab on
 a workspace-root server shoots every project. Whichever connected tab
 answers first draws the shot, and a GPU and a software rasterizer
 draw different pixels: keep one tab on the server for shots you
-compare. With no browser at all, report visual verification as
+compare. Where no browser is installed and the usual download host
+is blocked, a Chromium distributed as an npm package runs the same
+way. With no browser at all, report visual verification as
 incomplete. A hand-rolled fallback renderer is diagnosis at best,
 never acceptance.
 
