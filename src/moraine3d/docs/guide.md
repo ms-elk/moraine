@@ -34,9 +34,8 @@ against what has **no operator** before committing to it:
 
 - Neither `revolve` nor `sweep` takes an outline with a hole, which
   is two solids and a `boolean`.
-- Curved or coaxial mating and placement on displaced terrain have
-  no op — those transforms stay authored. No texture compositing
-  (one source per slot), no `scatter` masks, alpha-only transparency.
+- No texture compositing (one source per slot), no `scatter` masks,
+  alpha-only transparency.
 - Sculptural form — quality living in vertex-level nuance, no
   nameable degree of freedom — is out of scope by design: say so
   rather than approximating it.
@@ -47,8 +46,8 @@ the plan commits (each row's limit changes plans, not parameters):
 | Deciding | Read first (`moraine docs …`) | The plan-changing limit |
 |---|---|---|
 | write or restructure a recipe | `recipe` | a node's id is its identity; inside a function every node is named |
-| rest a part on a surface | `place` | on-top only, single horizontal plane |
-| butt / fit / dock faces | `mate` + `mated` | planar face sets; a contained joint stays authored, checked by `mated` `mode: "contained"` |
+| rest a part on a surface | `place` | on-top only, single horizontal plane; on displaced terrain the transform stays authored |
+| butt / fit / dock faces | `mate` + `mated` | planar face sets; a joint on curved faces stays authored, and so does a contained one, checked by `mated` `mode: "contained"` |
 | select faces | *Face predicates* | triangles, not logical faces; groups drop on topology rebuilds |
 | repeat parts | `array` / `scatter` | an `array`'s steps compose about the world origin, and one of `count` 0 leaves its output absent |
 | terrain / relief | `grid`, `noise_displace`, `extrude`, `boolean` | an output is a closed solid: terrain is a displaced sheet plus the `extrude` that closes it; a scatter *target* may stay open |
