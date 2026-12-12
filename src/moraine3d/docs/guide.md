@@ -34,8 +34,7 @@ subject against what has **no operator** before committing to it:
 
 - Neither `revolve` nor `sweep` takes an outline with a hole, which
   is two solids and a `boolean`.
-- No texture compositing (one source per slot), no `scatter` masks,
-  alpha-only transparency.
+- No texture compositing, no `scatter` masks, alpha-only transparency.
 - Sculptural form — quality living in vertex-level nuance, no
   nameable degree of freedom — is out of scope by design: say so
   rather than approximating it.
@@ -142,7 +141,7 @@ or another tab. The human lands a pick with Accept, which writes
 `params.json`: **never edit that file**.
 
 For taste over a stochastic stream ("show me a few options"), sweep
-the seed as a contact sheet — read `moraine docs variation-grid` first.
+the seed as a contact sheet: read `moraine docs variation-grid` first.
 
 ## Build order {#order}
 
