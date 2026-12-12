@@ -43,10 +43,12 @@ stains), tileable in u and v. `count` streaks (default 12, 1..64), each
 at a hashed u position, run down +v from a hashed head with a short
 fade-in and a linear fade-out over the streak length; direction is
 fixed vertical, and +v is downward on a surface `unwrap` textured, so
-the drips run down the part. This is per face under box projection,
-so a multi-face body needs one shared direction (see Patterns).
+the drips run down the part's sides. A box-projected face that looks
+up or down takes v from world z, so there they run across (see
+Patterns).
 Background pixels are exactly `low`; streak cores approach `high`;
-overlaps saturate at exactly `high` (defaults 0 / 1. Swap them for dark
+where streaks overlap their strengths add, and the sum stops at
+`high` (defaults 0 / 1. Swap them for dark
 streaks on a light map). All pixels lie in
 [min(low, high), max(low, high)]. `length` maximum streak length as a
 fraction of the tile (default 0.5, in (0, 1]; per-streak jitter
@@ -76,9 +78,10 @@ Example: `examples/uv_check`.
 
 Recipe: `mo.brick_texture(id = ..., seed = int, size = int, rows = int, columns = int, mortar = ..., offset = ..., variation = ..., chamfer = ..., brick_color = ..., mortar_color = ..., map = ...)`
 
-Emits a brick pattern, running bond by default, tileable (with odd
-`rows` the top course meets course 0 across the v seam in the same
-phase: an odd cycle cannot alternate). `map` selects
+Emits a brick pattern, running bond by default, tileable (across the
+v seam the top course meets course 0 shifted by (`rows` - 1) x
+`offset` bricks, so at the default `offset` an odd `rows` puts the two
+in the same phase: an odd cycle cannot alternate). `map` selects
 `"color"` (default; 3-channel: per-brick-varied `brick_color` on faces,
 `mortar_color` in joints, blended across the chamfer ramp. The color
 follows the same ramp as the height, which is what keeps the two
@@ -248,11 +251,12 @@ documented in their own sections.)
   under a `checker_texture` test does not by itself
   condemn the real material.
 - **Directional maps need one direction.** `streaks` runs along v and
-  box projection picks v per face, so a box-projected body streaks a
-  different way on its floor, its sides, and its back: three drip
-  directions on one bucket. Directional wear is authorable only where
-  the textured faces share one projected direction (a planar panel,
-  one face of a box); elsewhere use isotropic ridged noise, which has
+  box projection picks v per face: down world Y on every side face,
+  along world z on a face that looks up or down. So a box-projected
+  body drips down all its sides and streaks across its top and its
+  floor. Directional wear is authorable only where the textured
+  faces share one projected direction (the sides of an upright body,
+  a planar panel); elsewhere use isotropic ridged noise, which has
   no direction to disagree about. A prototype whose long faces must
   all carry the grain can be unwrapped standing on its long axis and
   then rotated flat: UVs ride the transform, so the streaks run along

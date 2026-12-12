@@ -460,11 +460,11 @@ def tri_cross(tri: np.ndarray) -> np.ndarray:
 
 
 # Near-degeneracy bar for triangles, meters: height over the longest edge.
-# Relative to the triangle's own shape, not an absolute area, and set four
-# orders of magnitude above the coordinate perturbation a baked transform
-# can introduce (O(scale * float64 eps) ~ 1e-13 m at the 1000 m scale cap):
-# a triangle clearing this bar keeps clearing it when an asset_ref consumer
-# transforms the mesh, so producing-asset green survives reuse (DESIGN 4.6).
+# A thinness, not an absolute area, and far above the float64 noise of
+# measuring it. It is measured on stored float32 vertices, so a transform
+# that scales a mesh down, or moves it where one float32 step reaches a
+# feature's thickness, can take under the bar a triangle that cleared it
+# (DESIGN 4.1).
 DEGEN_HEIGHT_TOL = 1e-9
 
 

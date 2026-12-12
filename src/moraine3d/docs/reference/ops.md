@@ -92,7 +92,10 @@ A radius within 1e-9 below zero, as an interpolation leaves at the
 axis, is read as 0.
 Ends close automatically: an end with radius 0 becomes a pole vertex,
 an end with radius > 0 a flat horizontal cap (duplicated ring, +/-Y
-normals, center-vertex fan). The result is always watertight. Radii
+normals, center-vertex fan). The result is watertight, except that
+the full turn of an open profile is not checked against float32
+rounding (below) and can come out open where two of its points round
+together. Radii
 must be >= 0, with 0 allowed only at the ends; consecutive duplicate
 points, identical endpoints, interior zero radii, exact double-backs,
 self-intersections (the closure to the axis included), and profiles
@@ -206,7 +209,7 @@ Because the order is fixed, a compound orientation usually wants two
 nodes: an inward-tilted leg on a circle is tilted in its radial plane
 first (`rotate_deg: [0, 0, tilt]`), then swung to azimuth in a second
 transform (`rotate_deg: [0, azimuth, 0]`). Folding both into one node
-applies the tilt in the wrong plane, since Rz acts before Ry. Sign
+applies the tilt in the wrong plane, since Ry acts before Rz. Sign
 reference for the +Y-up right-handed frame: `rotate_deg: [0, 90, 0]`
 maps +X to -Z.
 Example: `examples/box`.
@@ -290,8 +293,9 @@ hard per-face corners. Stored input normals are discarded and rebuilt
 from geometry; face count and winding are unchanged. Intended use:
 restoring curved-surface shading after `boolean` / `bevel`, whose
 outputs are flat-shaded (the threshold must exceed the facet angle of
-the curved members, 360/`segments` for a cylinder, and the default 30
-does nothing for a 12-segment cylinder, whose facets meet at 30 deg);
+the curved members, 360/`segments` for a cylinder: at the default 30
+a 12-segment cylinder, whose facets meet at 30 deg, comes out smooth
+across some of its edges and hard across the others);
 and setting the look of displaced surfaces (`noise_displace` terrain),
 where nearly every edge exceeds 30 deg and the default reads faceted,
 so raise `angle_max_deg` to the crease angle the surface should keep.
@@ -410,24 +414,29 @@ Recipe: `mo.bevel(a, id = ..., width = ..., segments = int, angle_min_deg = ...)
 Chamfers the sharp convex edges of its single watertight mesh input.
 Precondition: a **convex** solid. Each chamfer is a global half-space
 trim, so on a non-convex input (a solid with a bore, pocket, or step) a
-plane slices unrelated geometry; that case fails `broken_result` below,
-never flows on. `width` (default 0.01), distance cut back along each
-adjacent face;
+plane can slice unrelated geometry. A result that lost more volume
+than its chamfers account for fails `broken_result` below; a
+non-convex input whose planes miss the rest of it (a box with a
+closed void inside) passes. `width` (default 0.01), distance cut back
+along each adjacent face;
 `segments` (default 1): v1 supports only 1 (flat chamfer);
 `angle_min_deg` (default 30): only edges whose faces meet at more than
 this normal angle are beveled. v1 cuts one plane per unique sharp convex
 edge (manifold3d half-space trims): exact for convex solids and small
-widths. At the default `angle_min_deg` a prism or cylinder keeps its
-side edges (facet angle 360/`segments`) and only the rims are
-chamfered; each rim plane then also cuts a little into the two
-neighboring side facets, visibly on a coarse prism. Lower
+widths. At the default `angle_min_deg` a prism or cylinder of more
+than 12 `segments` keeps its side edges (facet angle 360/`segments`)
+and only the rims are chamfered; each rim plane then also cuts a
+little into the two neighboring side facets, visibly on a coarse
+prism. One of fewer than 12 (a hexagonal prism, 60 deg) has its side
+edges chamfered too. Lower
 `angle_min_deg` below the facet angle to chamfer the side edges too
 (a 32-segment cylinder needs `angle_min_deg` < 11.25).
 Corners resolve as the intersection of their edges' planes (a shallow
 apex, not a flat corner triangle); concave edges are left untouched.
 Structured failures: a non-watertight input fails `not_watertight`
-(close the surface before bevel); `segments` other than 1 fails
-`not_implemented` (multi-segment bevel is not implemented yet); a
+(close the surface before bevel); `segments` above 1 fails
+`not_implemented` (multi-segment bevel is not implemented yet) and
+below 1 `bad_param`; a
 `width` that consumes the whole solid fails `empty_result` (reduce
 `width`). A knife edge (adjacent faces meeting at ~180 deg) has no
 defined chamfer plane and fails with `degenerate_edge`. Remove the

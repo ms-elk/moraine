@@ -44,7 +44,9 @@ provenance`, an
 absent section omitted. Every node line is `{"id", "op", "inputs",
 "params", "site", "via"}` in that order. Zero-input ops omit
 `"inputs"`, while `"params"` is always present. `site` is the recipe
-file and line of the call that made the entry, the line to edit, and
+file and line of the call that made the entry, the line to edit (in
+a workspace the file is named from the workspace root,
+`dock/dock.star:5`), and
 `via`, on an entry made inside a function, the calls on the way to
 it. A number is written in its param's type: a float param reads
 `2.0` however the recipe wrote it.

@@ -11,8 +11,11 @@ for the refusal with nothing evaluated. `PROJECT` is a project
 directory or an asset file. A requirements file and a `lib/` file are
 built with their asset and are not targets. The report lists each IR
 with its `recipe`, its `nodes` / `asserts` / `outputs` counts, and
-the outputs `absent` (see *Asset assertions*), the files `written`, and the count left `unchanged`, since a build that
-changes nothing touches no file. `warnings` carries
+the outputs `absent` so far as a build can tell, the names a
+requirement takes that no `mo.output` declares (an output without
+copies is found by the commands that evaluate, see *Asset
+assertions*), the files `written`, and the count left `unchanged`,
+since a build that changes nothing touches no file. `warnings` carries
 `copies_not_instanced` (see *load*), `threshold_tautology` (see
 *requirements*), and `accepted_value_unused`, an id `params.json`
 holds that the root asset declares no knob for.
@@ -76,7 +79,8 @@ refused when another build wrote it (`version_mismatch`).
 
 `moraine query [PROJECT] [--select '<predicate JSON>'] [--tag NAME]
 [--instance I] [--output NAME]` is a deterministic read-only query over evaluated
-outputs (records come from the cache; no GLB materialization). Per
+outputs (records come from the cache; no GLB materialization). It
+takes `--select`, `--tag`, or both, and is refused with neither. Per
 mesh output it reports `{"faces", "matched"}` plus, when matched > 0,
 total `area`, the `bounds` of the matched faces, and their
 area-weighted `centroid`, so token cost scales with the answer.
@@ -187,9 +191,13 @@ instanced outputs to plain meshes for those; the manifest records the
 flag). It also writes a `*.manifest.json` recording tool and kernel
 versions. A relative `-o` resolves against
 the project, so `-o exports/` lands inside the project from any
-directory (`screenshot -o` stays cwd-relative). `--recompute` proves
-byte-identical re-export, never overwriting a cache record; a mismatch
-is a red report that writes nothing, so the last good export stays.
+directory (`screenshot -o` stays cwd-relative). `--recompute`
+evaluates again every node the export evaluated, the ones its
+validation reached among them, and compares each result with its cache
+record, never overwriting one; a mismatch is a red report that writes
+nothing, so the last good export stays. A node the cache holds no
+record of has nothing to be compared with: it is counted under
+`unrecorded`, and the proof covers the nodes counted under `matched`.
 
 The report says what the export proved beside what it wrote:
 `validation`, the gate's counts as `validate --profile` states them
@@ -237,7 +245,8 @@ from the pin's `groups` and face fields. `pins clear` when done.
 `moraine mcp` exposes the read/verify commands (`stats`, `validate`,
 `query`, `export`, `screenshot`, `docs`) as MCP tools over stdio, so
 an MCP client can drive the verify loop without a shell; each tool
-answers with the same compact JSON its command prints. Assets are
+answers with what its command prints, compact JSON and, from `docs`,
+a section's own text. Assets are
 still edited as recipe files. A client registers the installed
 command, for example:
 
@@ -266,7 +275,8 @@ wrote itself.
 
 The runtime keeps a session log of what its entry points did, so a
 round of authoring can be read back as counts: one event
-per CLI command (the command, its outcome, its time, the bytes it
+per CLI command, and under `mcp` one per tool call in place of one
+for the server (the command, its outcome, its time, the bytes it
 printed, the asset revision it saw, and a summary of what `validate`
 or `stats` found), and from `serve` one per start and stop, per
 reload, per screenshot, and per accept. Names, hashes, counts, and

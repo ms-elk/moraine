@@ -460,12 +460,14 @@ take just the project directory (§4.2).
   asset. Instead, an elevated output passes with no declaration, and
   what holds it up is stated where support lives, as a
   `contact`/`mated` assert (§5.2). The unwaivable geometry checks
-  judge by shape, not absolute size: `no_degenerate_tris` flags a
-  triangle whose height over its longest edge is ≤ 1e-9 m. An
-  absolute-area bar sits inside fp noise for meter-scale slivers, and
-  this bar is four orders above the perturbation a baked transform
-  introduces, so a producing asset's green survives `asset_ref` reuse
-  while a latent sliver is red at its source.
+  judge a triangle by its thinness, not its area:
+  `no_degenerate_tris` flags one whose height over its longest edge
+  is ≤ 1e-9 m. An absolute-area bar sits inside fp noise for
+  meter-scale slivers, while this bar stays far above the float64
+  noise of measuring it, so a latent sliver is red at its source.
+  Vertices are float32, so a part scaled down, or moved to
+  coordinates where one float32 step reaches its thickness, fails in
+  the consumer a triangle its own asset passed.
 - **Optional root `"asset_checks"`:** asset-level policy over the
   outputs as a whole, the same waiver-only spelling in one flat
   object (`"asset_checks": {"grounded": false}`), reported as the

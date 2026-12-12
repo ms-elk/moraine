@@ -13,9 +13,11 @@ sections. Per output, an entry each under `--full`, green or red:
   texture pixels (an image output: its pixels). Not waivable. Every
   other check on a non-finite output is skipped.
 - `no_degenerate_tris`: no triangle whose height over its longest
-  edge falls below 1e-9 (relative to the triangle, so a pass survives
-  `asset_ref` transforms); usually exactly-coplanar boolean operands,
-  duplicate points, or a collapsed scale. Not waivable. Prototype only
+  edge is 1e-9 m or less; usually exactly-coplanar boolean operands,
+  duplicate points, or a collapsed scale. Vertices are stored
+  float32, so a placement can fail a triangle the part's own asset
+  passed: scaled down, or moved where one float32 step reaches its
+  thickness (a 0.01 mm feature at 250 m). Not waivable. Prototype only
   (copies do not change shape).
 - `watertight`: the surface is closed after welding coincident
   vertices. Not waivable. Prototype only.
@@ -31,19 +33,22 @@ sections. Per output, an entry each under `--full`, green or red:
 Asset-level (`asset_checks` in the report; under `--full` one entry,
 green or red, when at least one geometry output passes `finite`):
 
-- `grounded`: the lowest geometry output reaches the ground plane
-  within 1e-3 m, from above or below. Waivable at the asset level
-  (`mo.waive_asset("grounded")`) for support outside the
-  asset.
+- `grounded`: the asset's lowest point is no more than 1e-3 m above
+  the ground plane. How far it reaches below is `not_sunk`'s to
+  judge. Waivable at the asset level (`mo.waive_asset("grounded")`)
+  for support outside the asset.
 
 Under `--full`, listed only on failure, waiver, or an unquantified copy:
 
 - `not_enclosed`: the output does not lie entirely inside another
   single-mesh output's solid that is finite, watertight, and opaque
   (base-color alpha exactly 1.0; textures carry no alpha). Containment
-  is solid, by kernel volume (inner intersected with container =
-  inner), never a bounds test, so a part that merely overlaps, or sits
-  in a hollow, passes here (interpenetration is the overlap guard's).
+  is solid, never a bounds test alone: the inner's bounds lie within
+  the container's, and by kernel volume the part of the inner that
+  lies in the container is the inner's whole volume to within 1e-4
+  of it, and the container is larger than the inner by more than
+  that. So a part that sits in a hollow passes here
+  (interpenetration is the overlap guard's).
   An open inner surface cannot be built as a solid and is skipped.
   That is under-reporting, never a false fail. An instanced output is
   an inner candidate only, judged over all its copies together: it
@@ -115,7 +120,8 @@ since it checks them itself, and adds `not_swept`: the asset files
 below the project level the sweep did not reach.
 Every entry that names an output, an assert, or a knob carries its
 `site`, the recipe file and line to edit, with `via` where it was
-made inside a function (see *ids*).
+made inside a function (see *ids*). The built-in overlap guard's
+entry (`no_overlap`) was written on no line and carries none.
 `--param ID=VALUE`, repeatable, judges one project under the values
 given for its declared knobs, over an accepted value, and writes no
 file: neither `params.json` nor the IR, and the viewer does not move.
