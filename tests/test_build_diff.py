@@ -92,9 +92,9 @@ def test_the_base_is_the_ir_on_disk_before_the_build(tmp_path, capsys):
 
 def test_a_long_change_is_counted_by_the_line_that_made_it(tmp_path, capsys):
     """DESIGN 8.2: a report's cost follows the answer, not the asset.
-    Past ten entries the diff lists ten and counts the rest by the
-    recipe line that made them, so one edited expression in a loop
-    reads as one row."""
+    Past ten entries the diff lists ten and counts every added and
+    changed node by the recipe line that made it, so one edited
+    expression in a loop reads as one row."""
     project = _project(tmp_path)
     many = YARD.replace("range(3)", "range(12)")
     write_files(project, {"yard.star": many})

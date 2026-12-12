@@ -11,8 +11,8 @@ directory costs one stderr line per process and nothing else. ``root``
 workspace) is absolute here because the file is machine-local; the
 report that is meant to be quoted elsewhere carries names only.
 
-Reader side — ``summarize`` derives *sessions* (event runs separated by
-less than a gap) and, per project, *rounds* (one asset revision — a
+Reader side — ``summarize`` derives *sessions* (runs of events at most
+a gap apart) and, per project, *rounds* (one asset revision — a
 ``asset_hash`` — carrying at least one verify command; revisions never
 verified fold into the next). "Session" here is the report's grouping
 of timestamps, unrelated to the cache's per-process write counter.
@@ -348,7 +348,7 @@ def _parse_t(t: str) -> datetime | None:
 
 
 def _split_sessions(events: list[dict], gap_minutes: float) -> list[list[dict]]:
-    """Time-ordered events -> runs separated by less than the gap."""
+    """Time-ordered events -> runs of events at most the gap apart."""
     sessions: list[list[dict]] = []
     prev: datetime | None = None
     for ev in events:

@@ -43,16 +43,17 @@ when one project's `build/` was saved, is listed under `not_compared`
 and compared with nothing; an asset only a new reference reads is
 reported as added. To compare those too, save
 the workspace and name each project's `build/` in turn. A list past
-ten entries names ten and counts the rest under `by_site`, the recipe
-line that made them, and under `by_caller`, the outermost call they
-came through, where they came through one. A line moved by a comment
-is no change.
+ten entries names ten. Where the nodes added and changed together
+pass ten, `by_site` counts them, the ones named included, by the
+recipe line that made them, and `by_caller` by the outermost call
+they came through, where they came through one, each naming its ten
+largest counts. A line moved by a comment is no change.
 
 `--check` builds to memory and writes nothing. `check.differs` names
 each IR on disk that is not what the recipe builds to now, with the
-first differing `line` quoted as `built` and `on_disk`, `missing` the
-IRs the disk does not hold, and `stale` what the next build removes.
-Any difference exits 1.
+first differing `line` quoted as `built` and `on_disk`, and `missing`
+the IRs the disk does not hold. Either exits 1. `stale` names the IRs
+no project reads any more (below) and does not fail the check.
 
 The build of a project's root removes from that project's `build/`
 the IR no project of the workspace reads any more (`removed`): the
@@ -288,8 +289,8 @@ to turn logging off), never inside a workspace, kept 30 days
 sessions` and the viewer's timeline alone: nothing leaves the machine.
 `moraine sessions [PATH] [--gap MIN] [--last N | --all]`
 summarizes the events under a workspace root, a project, or any
-directory above them (default the cwd) as sessions (runs of events
-closer than `--gap` minutes, default 30; the newest one, or `--last N`,
+directory above them (default the cwd) as sessions (runs of events at
+most `--gap` minutes apart, default 30; the newest one, or `--last N`,
 or `--all`)
 and, per project, rounds: one asset revision carrying at least one
 verification, with its command counts, `validate_ok`, `failed_checks`,

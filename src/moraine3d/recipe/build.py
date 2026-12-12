@@ -1077,8 +1077,9 @@ def compare(result: BuildResult) -> dict:
     if missing:
         out["missing"] = missing
     if result.swept.stale:
-        # What the next written build of the root removes (DESIGN 4.8):
-        # beside the comparison, not part of it.
+        # What a written build of the root removes, unless written
+        # within the last minute (DESIGN 4.8): beside the comparison,
+        # not part of it.
         out["stale"] = [_relative(p, result.root) for p in result.swept.stale]
     if differs or missing:
         out["fix"] = (

@@ -875,8 +875,8 @@ def test_day_file_lines_are_lf_terminated(tmp_path):
 
 
 def test_sessions_gap_defaults_to_thirty_minutes(tmp_path, capsys):
-    """DESIGN 6: sessions are event runs separated by less than
-    ``--gap`` minutes, default 30 — the CLI report names the gap it
+    """DESIGN 6: sessions are runs of events at most ``--gap``
+    minutes apart, default 30 — the CLI report names the gap it
     used, and without the flag two events 30 minutes apart share a
     session while a 31-minute silence starts a new one."""
     proj = _project(tmp_path)

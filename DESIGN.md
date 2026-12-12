@@ -2612,8 +2612,9 @@ build too (`bad_params_file`), naming the file and the line.
 `--check` builds to memory and
 compares with the IR on disk, file by file: `ok`, or each file that
 differs with its first differing line quoted from both and each file
-the disk does not hold, and never a write. It names as `stale` what
-the next written build would remove. `--diff` reports
+the disk does not hold, and never a write. It names as `stale` the IR
+no root reaches (§4.8), and `stale` alone leaves the check `ok`.
+`--diff` reports
 the graph change the last edit made, so an edit inside a loop or a
 function shows which nodes it reached: nodes added, removed, and
 changed (with the changed params), asserts added, removed, and
@@ -2637,7 +2638,8 @@ read whose IR the base does not hold (another project's, where one
 project's `build/` was saved) is left out and listed
 (`not_compared`), and the outputs that read it are not dirty for it.
 An asset only a new reference reads is new. Read as all added, it buried an unedited consumer's
-empty diff. Past ten entries a list names ten and counts the rest by
+empty diff. Past ten entries a list names ten. Where the nodes added
+and changed together pass ten, they are counted, listed or not, by
 the recipe line that made them (`by_site`), and where they came
 through calls, by the outermost call as well (`by_caller`), since an
 edit every part reaches through one helper is otherwise one row.
@@ -2909,8 +2911,8 @@ log's absolute `root` stays in the machine-local file.
 (a workspace root, a project directory, or any directory above them —
 default cwd) it selects the events whose `root` is at or under it (a
 workspace member's project directory narrows to that project's
-events) and derives **sessions** — event runs separated by less than
-`--gap` minutes (default 30; `--last N` newest, default 1, or
+events) and derives **sessions** — runs of events at most
+`--gap` minutes apart (default 30; `--last N` newest, default 1, or
 `--all`) — and, per
 project, **rounds**: one asset revision (one `asset_hash`) carrying
 at least one verification (`validate`, `stats`, `screenshot`, `eval`,
