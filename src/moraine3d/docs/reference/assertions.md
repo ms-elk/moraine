@@ -18,12 +18,12 @@ Example: `{"normal_y": {"gt": 0.9}, "center_y": {"ge": 1.0}}`.
   centroid, meters), `area` (m^2).
 - Comparators: `gt`, `ge`, `lt`, `le`, and `eq` with optional `tol`
   (default 1e-6): |value - eq| <= tol.
-- Cardinality (`expect` on consuming ops): `one_or_more` (default;
+- Cardinality (`tag`'s `expect`): `one_or_more` (default;
   an empty selection is `empty_selection`), `exactly_one` (empty is
   `empty_selection`, more than one `ambiguous_selection`), `any`
   (an empty selection is valid. A consumer for which it is
-  meaningless refuses it itself, e.g. `empty_group` on a frame
-  lookup). A selection outside its declared cardinality is a
+  meaningless refuses it itself, e.g. `empty_anchor` / `empty_face`
+  on a frame lookup). A selection outside its declared cardinality is a
   structured error, never a silent pick.
   Predicates address **triangles**, not logical faces: a box
   face is 2 triangles, so its top matches 2 entries. `exactly_one`
@@ -138,17 +138,19 @@ opposes the anchor normal and its secondary axis aligns with the
 anchor's (the upright rule: an assembly keeps its up, a horizontal mate
 is a pure translation), then rolled by `roll_deg` about the anchor
 normal, then translated origin onto origin. Each face set must be one
-planar surface (face normals within 1 deg of the mean, vertices within
-1e-4 m of the plane; slivers below 1e-6 of the set's area are not
-tested) with at most one opening (loops that touch at a point stay
+planar surface (face normals within 1 deg of the mean, slivers
+below 1e-6 of the set's area untested; vertices, a sliver's
+included, spanning at most 1e-4 m across the plane) with at most
+one opening (loops that touch at a point stay
 distinct); otherwise the op errors
 (`anchor_not_planar` / `face_not_planar`, `anchor_degenerate` /
 `face_degenerate` for zero area or canceling normals,
 `anchor_disconnected` / `face_disconnected` for edge-disconnected
 patches, `ambiguous_opening` for two or more openings), never a
 guessed frame; each message names the tag to split or narrow.
-Unknown or empty tags error listing what is available
-(`unknown_anchor` / `unknown_face`, `empty_anchor` / `empty_face`).
+Unknown tags error listing what is available (`unknown_anchor` /
+`unknown_face`); an empty one names the tag to loosen (`empty_anchor`
+/ `empty_face`).
 
 Params: `anchor` (required; face group on input 0), `face` (required;
 face group on the leader, or on the part when there is no leader),
@@ -222,18 +224,20 @@ opens with its call and its keys (`contact`, `clearance`, `mated`,
 that id under the key `assert` (`"assert": "<id>"`), a failing one
 always and a green one under `validate --full`. An output name in a
 call may be a group's (see *groups*). The IR writes an entry as one
-JSON object per line under `"asserts"`, the same keys with `kind`
-and `owner` beside them (see *A complete minimal asset*). `tol`, `min`, `max`, and
-`value` carry the kind's own measure: meters on every length kind,
-and on `count` integers of what the entry names (copies for
-`outputs`, patches for `faces`). No other key changes a unit. Every
+JSON object per line under `"asserts"`, the same keys with `kind`,
+`owner`, and `site` beside them (see *A complete minimal asset*).
+`tol`, `min`, `max`, and `value` are meters on every length kind. On
+`count`, which takes no `tol`, `value`, `min`, and `max` are integers
+of what the entry names (copies for `outputs`, patches for `faces`).
+No other key changes a unit. Every
 length comparison
 against a `tol` or band edge has a storage-noise floor of 1e-6 m: a
 measurement that misses its bound by less passes, and the entry then
 carries `noise_floor: 1e-06`, on a green verdict only, since an entry
 that makes many comparisons (a one-vs-rest clearance, an `every`
 contact) can waive one and still fail on another. Vertices are float32
-(~1e-7 relative), so a gap built exactly 0.15 wide reads 0.149999973.
+(~1e-7 relative), so a gap built exactly 0.15 wide reads about
+0.14999998.
 Write the tolerance the requirement states (`0.15`), never `0.1499` to
 dodge the storage; a miss beyond the floor is real; the overlap guard's
 bar takes none.
@@ -299,8 +303,9 @@ An output is **absent** when a requirements file names it and no
 `mo.output` declares it at these knob values (a branch of the recipe
 did not run, or the output is not built yet), or when it is declared
 and has no copies (an `array` of `count` 0). Nothing checks, draws,
-or exports an absent output, and `validate`, `stats`, `eval`,
-`query`, and `export` name it under `absent`. An entry that names
+or exports an absent output, and `validate`, `stats`, `eval`, and
+`query` name it under `absent`, `export` inside its `validation`. An
+entry that names
 one, or a group with one among its members, fails with the names
 under `absent` while every other entry is judged, and the report
 lists them at the top level under `absent`. A group never narrows to
@@ -327,7 +332,7 @@ and every copy pair of each instanced output** for material
 interpenetration, with no entry in the file. A intersected with B,
 computed exactly by the manifold3d kernel on world-space solids,
 must not be deeper than
-1e-5 m (the same float32 storage-noise floor as contact's default.
+1e-5 m (the same float32 floor as contact's default.
 A flush-contact fp slab is a few ulps of its coordinate thick, so a
 tighter bar fails correct geometry at tens-of-meters scale). Depth
 is the intersection's mean thickness (2 x volume /
@@ -367,7 +372,7 @@ and its posts, touching by construction) is named once with
 more distinct outputs, never another group; one namespace with
 output names) and stands for the **union of its members** wherever
 an entry takes an output name (per kind, the last column of the
-quantifier table below);
+quantifier table in *Asset assertions*);
 `outputs = ["shelf_a"], others = True` is the one line "clear of
 every other piece". A group a requirement names is declared in the
 requirements file (see *requirements*). A refusal lists the members,
@@ -385,21 +390,31 @@ Recipe: `mo.assert_contact(id = ..., outputs = ..., every = ..., tol = ..., min_
 
 The minimum surface distance between the two
 named outputs, measured on world-space triangles, must be <= `tol`
-(meters; default 1e-5, the float32 storage-noise floor. Raise it
-explicitly only for assets far beyond ~160 m; it absorbs *storage*
-noise only. A coordinate you authored rounded, a part typed at
-0.333 against a face at 1/3, is a real gap of the rounding size, so
-seat parts with `place`/`mate` or state the tol). Crossing surfaces
-count as distance 0, so contact plus the overlap guard
-asserts **resting contact**, that is "touches its support" as a
+(meters; default 1e-5, the float32 floor of flush contact: it
+covers one float32 step at coordinates below 128 m in magnitude.
+Farther out a flush contact can read one step (1.5e-5) apart, so
+raise it explicitly there. Each `transform` rounds once, so a chain
+of them can leave several steps even within that range: move a part
+once, by the summed offset, or raise `tol`. The default absorbs
+*storage* noise only. A coordinate you authored
+rounded, a part typed at 0.333 against a face at 1/3, is a real gap
+of the rounding size, so seat parts with `place`/`mate`. A `tol`
+written for any other reason is a stated distance, "every copy
+within N of the other output" under `every`: such an entry proves no
+touch, and `min_area` in it counts faces up to N apart as shared, so
+a seat and a distance are two entries). Crossing surfaces
+count as distance 0, so contact at the default `tol` plus the
+overlap guard asserts **resting contact**, that is "touches its support" as a
 checkable constraint. Watertightness is not required (raw surfaces
 measure); an image, empty (zero-triangle), or non-finite output is
-unevaluatable and fails with the reason. Every entry, green or
-failing, contact or clearance, reports the true closest approach as
-`distance`, the number you would otherwise raise a tolerance to
-read; a quantified entry adds the loosest copy (`every_max`, contact)
-or the closest copy pair (`self_min`, clearance), each with its
-`name[i]` label. An instanced output counts as
+unevaluatable and fails with the reason. Every entry that measures
+the two sides, green or failing, contact or clearance, reports the
+true closest approach as `distance`, the number you would otherwise
+raise a tolerance to read (an unevaluatable entry, one naming an
+absent output, and clearance's copy form carry none);
+a quantified entry that judged a copy adds the loosest copy
+(`every_max`, contact) or the closest copy pair (`self_min`,
+clearance), each with its `name[i]` label. An instanced output counts as
 the **union of its copies** here, which makes the guard existential.
 One near copy passes for all: "the boulders meet the ground" is true
 when one boulder does. `every = [name, ...]` (names drawn from the
@@ -412,7 +427,7 @@ name counts 1. It is vacuous, and legal before the first array/scatter
 exists; a group's plain member counts 1 too and is judged apart from
 the other members, labeled by its name) and failing copies as
 `name[i]` with their distance
-(`failing_copies`). **Without the opt-in**, a contact entry over
+(`detail.failing_copies`). **Without the opt-in**, a contact entry over
 instanced outputs names them under `unchecked.instanced_copies`,
 and the report's `warnings` carry a `contact_unquantified` row for
 it. An output arrayed after the entry was written weakens the
@@ -450,7 +465,8 @@ its support: `mo.assert_contact(id = "bear", outputs = ["stringers",
 the overlap of the two surfaces where their facets lie on one plane
 (anti-parallel within 0.01 deg, within `tol` along the normal); the
 entry reports it as `area`, under `every` the copy sharing least as
-`area_min` and the copies short of the bound as `bare_copies` (each
+`area_min` and the copies short of the bound as
+`detail.bare_copies` (each
 copy's area is against the other output as a whole, so a step borne
 by two stringers counts both); the noise floor applies to the side
 length of the area. A curved seat
@@ -486,7 +502,8 @@ invisible to surface distance (the surface-to-surface gap is
 genuinely positive): material separation is the overlap guard's domain
 and enclosure the `not_enclosed` check's. Pair them when that is
 the actual requirement. Over instanced outputs `every` does not
-apply (see the quantifier table below); the gap **between copies**
+apply (see the quantifier table in *Asset assertions*); the gap
+**between copies**
 is `self = True` ("keep the lockers N apart"). Written over one
 output alone, `outputs = [a], self = True`, it is the copy
 form: `a`'s copy pairs and nothing else, under a `min` that is the
@@ -619,7 +636,8 @@ separate fail `min`, which no overlap check can see. Three forms:
   that depth as `max` (a copy lying wholly inside another reads its
   own 2 x V/A). A written positive `min` is a positive claim: copies
   that have all separated fail it.
-- **`connected = True`**, `outputs = [a]`: `self`'s band, plus
+- **`connected = True`**, `outputs = [a]`: `self`'s band under a
+  positive `min` (default 0.001; a written 0 is refused), plus
   the copies must form **one body** through embeds >= `min` (a rail
   of overlapping segments, a chain of modules). Strictly stronger
   than "every copy has a neighbor" (a chain broken into halves
@@ -636,8 +654,9 @@ edge above 0 and at or below the defect floor (1e-5 m) is refused
 at parse. The guard treats overlap that shallow as flush contact,
 so the band could never be policed (a written `min` 0 is the
 free-overlap spelling, not a floor). Entries
-always carry the resolved band and the measured `depth` (pair
-form) or `overlapping` count and `depth_range` (copy forms),
+carry the resolved band and the measured `depth` (pair
+form) or `overlapping` count (copy forms, with `depth_range` once
+a pair overlaps),
 except the pure free-overlap declarations (pair `min` 0 without
 `max`; `self` with no bounds), which measure nothing: a band
 admitting every depth needs no kernel, so they report
@@ -647,8 +666,9 @@ under `unchecked.embed_depth`: write `max` if the request limits the
 depth, or report that nothing does) and pass on an open
 (non-watertight) mesh too;
 failing copy pairs ride `detail.failing_pairs`. Unevaluatable
-entries fail with the reason; the copy forms are vacuous
-(`self_pairs` 0) on a plain-mesh output, so the declaration is
+entries fail with the reason; the copy forms are vacuous on a
+plain-mesh output (the band and `self_pairs` 0, none of the measured
+keys), so the declaration is
 legal before the first array/scatter node exists.
 
 **Cede:** a declared embed takes its pairs over from the built-in
@@ -662,7 +682,7 @@ identity through one rigid placement (`transform`s composed; ops
 that leave positions untouched, that is `tag`, `material`, `unwrap`,
 `smooth_normals`, pass through) inherit that asset's pair embeds,
 and an output inheriting a copy-form embed cedes its own copy pairs
-even through `place`/`mate` (a rigid motion of the whole set keeps
+even through `mate` (a rigid motion of the whole set keeps
 every copy pair's depth). A scaled placement, a pair re-seated by
 `place`/`mate`, or a different override identity does not map, and
 the consumer declares those pairs itself. The bounded idiom pairs
@@ -709,7 +729,7 @@ every = True, value = 0`; every post cap level `faces =
 member's copies). The entry reports the copy counts as `every`, the
 measurements' span as `measured_range` in place of `measured`, and
 failing copies as `name[i]` (a plain member by its name) with
-their number (`failing_copies`).
+their number (`detail.failing_copies`).
 The union form is not a weakened per-copy check but a different
 requirement (a flight's rise, a row's width are dimensions of the
 set), so it raises no `unchecked`; write `every` when the sentence

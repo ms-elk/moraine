@@ -1,9 +1,12 @@
 # Texture & material
 
+## textures (what every texture node emits)
+
 Texture nodes emit an `Image` value, `(h, w, 1|3)` float32, **linear**
 values (sRGB encoding happens only at the GLB/PNG edge, per material
 slot). Images cache uniformly with meshes, are pure (no node-id salt:
-identical params share one cache record), and are seamlessly tileable
+identical params over identical inputs share one cache record), and
+are seamlessly tileable
 unless a paragraph says otherwise. An image named as an asset output
 gets a preview PNG in the viewer (sRGB-encoded for display) but is not
 an exportable part. Feed it into `material` and drop it from `outputs`
@@ -151,7 +154,8 @@ input 0; geometry is untouched and the material rides through cache,
 viewer, and export. Each texture image is passed by the keyword of
 the slot it fills: `base_color_texture` (3ch), `roughness_texture`
 (1ch), `metallic_texture` (1ch), `normal_texture` (3ch); the keyword
-without `_texture` is the factor. Roughness and metallic must match
+without `_texture` is the factor (the normal's is `normal_scale`).
+Roughness and metallic must match
 in size: they pack into the glTF metallicRoughness texture G/B
 channels at the GLB edge. Texture values multiply factors,
 exactly as in glTF, and are quantized to 8 bits at export, silently
@@ -165,7 +169,7 @@ one name with two contents fails plain `validate`
 (`material_name_unique`, gating; the GLB writer refuses it too), and
 `moraine_default` is reserved. A name arriving through `asset_ref` is
 given a per-use identity with the ref's `material_rename` (see
-*asset_ref*); an asset caps the identities it authors with
+*asset_ref*); an asset caps the identities its outputs ship with
 `mo.budget` (see *budgets*). A knob on a factor of a material shared
 by name goes to every use of the name, since moving it on one part
 makes one name two contents (`material_name_unique`). Such a knob is
@@ -176,13 +180,13 @@ one part alone, give its use a distinct name. Factors: `base_color` linear RGB(A
 declares); `metallic` (default 0.0) and `roughness`
 (default 0.8) in 0..1 (authoring defaults match the neutral material,
 not glTF's fully-metallic default); `emissive` linear RGB >= 0 (default
-0; components above 1 export normalized to the unit range with the
+`[0, 0, 0]`; components above 1 export normalized to the unit range with the
 intensity in `KHR_materials_emissive_strength`, so an importer that
 honors the extension renders the authored strength and one that does
 not still sees the color); `normal_scale` >= 0 (default 1). Single-input geometry ops whose
 `MATERIAL_POLICY` (default: their `ATTRIBUTE_POLICY`) is "preserved"
-carry the material downstream; topology-rebuilding ops drop it with a
-warning. Prefer binding the material as the last node of a part.
+carry the material downstream; topology-rebuilding ops drop it, with
+a warning when an output ships without one (see *checks*). Prefer binding the material as the last node of a part.
 Deterministic and pure. The call and the node it builds (the IR lists
 the textures after the mesh, with the slots they fill under `slots`,
 which the build writes and a recipe never does):
@@ -192,7 +196,7 @@ mo.material(tank_uv, base_color_texture = color_map, roughness_texture = rough_m
 ```
 
 ```json
-{"id": "tank_mat", "op": "material", "inputs": ["tank_uv", "color_map", "rough_map"], "params": {"name": "tank_paint", "slots": ["base_color", "roughness"], "metallic": 0.15, "roughness": 0.85}}
+{"id": "tank_mat", "op": "material", "inputs": ["tank_uv", "color_map", "rough_map"], "params": {"name": "tank_paint", "metallic": 0.15, "roughness": 0.85, "slots": ["base_color", "roughness"]}, "site": "tank.star:5"}
 ```
 Example: `examples/shelf_pair` (unwrap, then material, then array on each
 prototype), `examples/uv_check`.

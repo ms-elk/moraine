@@ -30,7 +30,9 @@ Layout is one file, two sections:
 
 - `## Entries` is the part every session reads; one entry is **one
   column-0 bullet** (its indented continuation lines included); the
-  preamble and any other section are prose the tool does not read.
+  preamble and any other section are prose the tool does not read
+  (in a journal with no `## Entries` heading, every column-0 bullet
+  outside `## Details` is read).
   `## Details` holds bodies, one `### <slug>` section each, read on
   demand when one of an entry's lines ends with `-> #slug` (the
   Unicode arrow U+2192 is accepted too). Slugs are unique within the
@@ -66,7 +68,8 @@ Layout is one file, two sections:
   plus counts under `journals` (`scanned`, `entries`, `unstamped` with
   its per-journal `unstamped_by_journal`,
   `dangling`, that is a pointer without its `### slug`, or a Details
-  section no entry points to). Re-verify each listed entry against the
+  section no entry points to, and `skipped`, the journals that could
+  not be read). Re-verify each listed entry against the
   new version in the asset itself: restore what the workaround
   replaced, a value or a construction, run `validate` once, revert (a
   limit on a command is re-tried in place), and delete the entry when

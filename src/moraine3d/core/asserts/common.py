@@ -16,7 +16,7 @@ from ..paths import PORTABLE_NAME_FRAGMENT
 # The storage-noise floor on every length comparison an assert makes
 # against an authored `tol` or band edge, meters (DESIGN 5.2): vertices
 # are stored float32 (~1e-7 relative), so a gap built exactly 0.15 wide
-# reads 0.149999973 and would miss a clearance `min` 0.15 by 2.7e-8 —
+# reads about 0.14999998 and would miss a clearance `min` 0.15 —
 # the shortfall an author otherwise dodges by writing every tolerance as
 # 0.1499. A miss under the floor passes and the entry says so
 # (`noise_floor`). 1e-6 is one ulp at ~16 m: beyond that a stated

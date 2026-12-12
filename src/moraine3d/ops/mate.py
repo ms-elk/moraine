@@ -22,8 +22,8 @@ face within 1 deg of level). The part is rotated so its face normal opposes the
 anchor normal and its secondary axis aligns with the anchor's, rolled by
 ``roll_deg`` about the anchor normal, then translated origin onto
 origin. Mode ``coincident`` (v1's single mode). Each face set must be a
-single planar surface (normals within 1 deg of the mean, vertices within
-1e-4 m of the plane) with at most one opening — mixed, opposite-facing,
+single planar surface (normals within 1 deg of the mean, vertices
+spanning at most 1e-4 m across the plane) with at most one opening — mixed, opposite-facing,
 disconnected, or multi-opening sets are structured errors, never a
 guessed frame.
 

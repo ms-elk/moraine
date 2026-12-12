@@ -69,7 +69,6 @@ KEYWORDS = {
     "async": "Starlark has no 'async': a recipe runs top to bottom",
     "await": "Starlark has no 'await': a recipe runs top to bottom",
     "is": "Starlark has no 'is': compare with '=='",
-    "lambda": "write a named function with 'def'",
 }
 
 # The dialect's own refusals, by a phrase of the interpreter's message.

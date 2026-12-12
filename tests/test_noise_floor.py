@@ -1,7 +1,7 @@
 """The storage-noise floor on assert length comparisons (DESIGN 5.2).
 
 Vertices are stored float32, so a gap built exactly 0.15 wide reads
-0.149999973 and used to miss a clearance `min` 0.15 — the shortfall
+about 0.14999998 and used to miss a clearance `min` 0.15 — the shortfall
 authors dodged by writing every tolerance as 0.1499. A miss under
 1e-6 m passes and the entry says so (`noise_floor`); a miss beyond it
 is real; `count` compares integers and takes no floor.

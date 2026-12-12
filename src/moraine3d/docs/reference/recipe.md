@@ -109,7 +109,8 @@ arguments.
 - **Asserts.** `mo.assert_<kind>(id = ..., <key> = ...)`, one function
   per kind, keywords only, with the IR's keys (`outputs`, `faces`,
   `every`, `self`, `others`, `tol`, `min`, `max`, `value`, `measure`,
-  `mode`). There is no `owner` keyword. The file decides (see
+  `mode`, `min_area`, `connected`, `angle_tol_deg`). There is no
+  `owner` keyword. The file decides (see
   *requirements*).
 - **`math`**: `pi`, `tau`, `e`, and `sin`, `cos`, `tan`, `asin`,
   `acos`, `atan`, `atan2`, `sqrt`, `floor`, `ceil`, `fabs`, `hypot`,
@@ -119,7 +120,8 @@ arguments.
 
 A value that reaches the IR is a finite number, a string, a boolean,
 a list, or a dict with string keys. Arithmetic that overflows gives
-`None`, and the build refuses it where it is passed (`bad_value`).
+no finite number, and the build refuses it where it is passed
+(`bad_value`).
 
 Each param holds one number type, which `moraine docs <op>` lists
 under `numbers`. A float param takes either, so `rotate_deg = [0,
@@ -146,10 +148,13 @@ written first stays red until its output exists.
 
 An id is a string of names joined by `/`, each a letter followed by
 letters, digits, `_` or `-` (`[A-Za-z][A-Za-z0-9_-]*`),
-unique within its asset (`duplicate_id` names the first call's line).
-The cache, pins, journal entries, and `scatter`'s random streams all
-key on the id, so a node keeps its id when the recipe around it is
-restructured. A renamed node is a new node.
+unique among its asset's nodes (`duplicate_id` names the first
+call's line). Asserts and knobs are namespaces of their own
+(`duplicate_assert_id`, `duplicate_param_id`).
+Pins, journal entries, and `scatter`'s random streams all key on the
+id, so a node keeps its id when the recipe around it is restructured.
+To them a renamed node is a new node. The cache keys on content, so
+a rename recomputes nothing but a `scatter` and what reads it.
 
 - **At the top level of an asset file** a node may be left unnamed and
   gets `<op><n>`, `n` counting that operator's unnamed calls in
@@ -245,8 +250,8 @@ it once with its asset, whether or not the asset loads it.
 
 The asset may load the file's constants and build against them, as
 `RISE` above, so the number the human requires and the number the
-geometry uses are one. A `lib/` file and a sub-asset load no
-requirements file, so where one of them shapes what the human's
+geometry uses are one. A `lib/` file loads no requirements file and
+a sub-asset only its own, so where one of them shapes what the human's
 number governs, the asset hands the number over: as an argument to
 the `lib/` function, the way `steps.star` passes `RISE` and `WIDTH`
 to `step` (see *load*), or as an `overrides` value for a knob the
@@ -356,7 +361,7 @@ the spelling to write instead. What Python habit meets most often:
 | `class` | `unsupported_syntax` | a function returning `struct(...)` |
 | `try`, `raise`, `assert` | `unsupported_syntax` | nothing to catch: a requirement is `mo.assert_<kind>(...)` |
 | `import`, `from` | `unsupported_syntax` | `load("lib/<name>.star", "<symbol>")` |
-| `lambda`, `global`, `is`, `del`, `with`, `yield` | `unsupported_syntax` | a named `def`, a returned value, `==`, a new list |
+| `global`, `is`, `del`, `with`, `yield` | `unsupported_syntax` | a returned value, `==`, a new list |
 | an f-string, a type annotation | `unsupported_syntax` | `"%s_%d" % (name, i)`, parameter names alone |
 | `f(*xs, id = "a")` | `argument_order` | `f(id = "a", *xs)` |
 | `"%02d" % i`, `"%.3f" % x`, `"{:02d}".format(i)` | `unsupported_format` | `"%d" % i`; `("00" + str(i))[-2:]` to pad, `int(x * 100) / 100` to shorten |

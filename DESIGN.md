@@ -1848,7 +1848,8 @@ assertable at validate time.
   derived from a tagged face set's world-space triangles. The set
   must be one planar surface: face normals within 1° of the mean
   (slivers below 1e-6 of the set's area carry no direction and are
-  not tested), vertices within 1e-4 m of the plane. Mixed,
+  not tested), vertices spanning at most 1e-4 m across the plane.
+  Mixed,
   opposite-facing, or edge-disconnected sets are structured errors,
   never a guessed frame. *Origin* = the centroid of the set's single
   opening when it has one, else the area-weighted centroid. A holed
@@ -1944,7 +1945,7 @@ below adds only its measurement and judgment:
   `outputs` and patches for `faces`. No other key changes a unit: an
   entry is readable on its face.
 - **Storage-noise floor.** Vertices are float32, so a gap built
-  exactly 0.15 wide reads 0.149999973. Every length comparison
+  exactly 0.15 wide reads about 0.14999998. Every length comparison
   against an authored `tol` or band edge therefore carries a floor of
   1e-6 m: a miss under it passes, and the entry says `noise_floor`.
   It says so on the green verdict the floor decided, never on a
@@ -2124,11 +2125,18 @@ below adds only its measurement and judgment:
   the beams by name and against neither beam by index. `every` names
   no output a side indexes. Clearance takes names alone.
 
-  *Tolerance ownership:* contact's `tol` is a numerics floor owned by
-  the tool. Above ~16 m one float32 ulp exceeds 1e-6 and a
-  correctly flush contact reads as a gap; 1e-5 keeps every ≤ 160 m
-  asset safe while staying 100× below the 1 mm modeling-error floor.
-  Clearance's bound is a design quantity owned by the author, so it
+  *Tolerance ownership:* the default of contact's `tol` is a numerics
+  floor owned by the tool. Above ~16 m from the origin one float32
+  ulp exceeds 1e-6 and a correctly flush contact reads as a gap; 1e-5
+  covers one ulp out to 128 m from the origin while staying 100×
+  below the 1 mm modeling-error floor. Farther out a flush contact
+  can read one ulp (1.5e-5) apart. A `tol` an entry writes belongs to
+  the requirement's owner: raised for geometry that far out it is
+  still that floor, and written as a distance (every copy within it of the other
+  output, above) it is a design quantity. The key is one, so a `tol`
+  written as a distance proves no touch and widens the planes
+  `min_area` reads as shared with it: a seat and a distance are two
+  entries. Clearance's bound is a design quantity owned by the author, so it
   is `min`, the key a band's lower edge has on every other kind, with
   no default. (`tol` was rejected as its name: on every other kind
   `tol` is an allowance around a target, and `tol = 0.05` reads as

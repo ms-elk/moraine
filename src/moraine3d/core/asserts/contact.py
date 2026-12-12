@@ -21,7 +21,7 @@ KEYS = frozenset(KEY_KINDS)
 # touching. A numerics floor owned by the tool, not a design quantity:
 # vertices are stored float32, so a correctly flush contact reads as a gap
 # of about one ulp of its largest coordinate (~5e-7 m at 6 m, ~4e-6 m at
-# 50 m). 1e-5 keeps every asset within ~160 m of the origin safe while
+# 50 m). 1e-5 covers one ulp out to 128 m from the origin while
 # staying 100x below the 0.1-1 mm band where real modeling errors start
 # (DESIGN 5.2).
 DEFAULT_TOL = 1e-5

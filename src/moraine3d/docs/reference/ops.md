@@ -1,5 +1,7 @@
 # Operator semantics
 
+## operators (what every op shares)
+
 Each operator's semantics (input -> output meaning) is the stable contract,
 independent of implementation, and is pinned by golden-mesh tests.
 `op_impl_version` is bumped on ANY output-semantics
@@ -8,7 +10,7 @@ trimesh, or a shared in-package kernel module) declares it in
 `KERNELS`, and the kernel's version joins the cache key.
 Each op is one recipe call,
 `mo.<op>(inputs..., id = ..., <param> = ...)` (see *recipe*). All
-sizes are meters.
+geometry sizes are meters.
 
 Vertex attributes follow the glTF vocabulary (`NORMAL`, `TEXCOORD_n`,
 `COLOR_n`, `TANGENT`). Each op declares
@@ -466,7 +468,7 @@ further `mode`.
 With three numbers, the UV coordinate a projection reads from an
 object axis is scaled by that axis's factor, on every face: `uv_scale
 = [0.1, 1, 1]` runs a map ten times longer along x than across it
-(wood grain, see *textures*). The axes are the input's own, so
+(wood grain, see *Patterns*). The axes are the input's own, so
 unwrap the member before the `transform` that rotates it into place.
 Geometry is otherwise unchanged:
 the face list is untouched (box mode splits vertices at projection

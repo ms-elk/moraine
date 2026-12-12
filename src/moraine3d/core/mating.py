@@ -8,9 +8,9 @@ triangles: a planar face set yields ``(origin, normal, secondary)``.
   every face normal must agree with it within ``NORMAL_ANGLE_TOL_DEG``
   (faces below a relative area floor are slivers whose normals carry no
   information and are not tested — the largest faces are always tested,
-  so a huge set of equal faces never empties the test) and every vertex
-  must lie within
-  ``COPLANAR_TOL`` of the mean plane, else the set is ``not_planar`` (a
+  so a huge set of equal faces never empties the test) and the
+  vertices, a sliver's included, must span at most ``COPLANAR_TOL``
+  across the mean plane, else the set is ``not_planar`` (a
   mixed-surface tag would put the origin between surfaces). A zero-area
   set, or one whose face normals cancel (opposite-facing faces), is
   ``degenerate``.
