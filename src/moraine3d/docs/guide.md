@@ -18,7 +18,7 @@ This guide carries the rules that must shape an asset *before* the
 tool can speak; the reference carries the contracts to consult while
 composing, and everything else lives in `--help` or the error
 channel.
-<!-- budget: 427 lines of 70 columns -->
+<!-- budget: 431 lines of 70 columns -->
 
 ## What can and cannot be built {#scope}
 
@@ -173,22 +173,18 @@ declared and swept. Rules that keep the middle stages working:
   build then converges against `validate`, not against re-reading
   the request, and the asset documents its own acceptance criteria.
 - **Pick the assert kind by what the requirement says** (contracts by
-  name: `moraine docs <kind>`): "must not
-  interpenetrate" is the built-in guard's job, over every pair and
-  copy pair from the first edit — nothing to write;
-  `contact` for "touches / rests on", with `min_area` where a part
-  must be *seated* — an edge or a corner on a face is distance 0 like
-  a face, so without it a stair whose steps graze their stringers
-  reads green; `mated` for "butts / fits / docks" — `mode:
-  "coincident"` when the two faces register to each other, `mode:
-  "contained"` when a smaller face seats anywhere on a larger one;
-  `clearance` with the stated gap as `min` for "keep N apart";
-  `embedded` (`min`/`max` depth band) for "embeds / sinks into" —
-  the guard cedes declared pairs to it: plan embeds freely;
-  `extent` / `count` for a stated dimension, position, height off
-  the ground, or copy count — a number you would otherwise `query`
-  and write into prose. Over instanced outputs, quantify — see
-  {#copies}.
+  name: `moraine docs <kind>`; over instanced outputs, quantify — see
+  {#copies}):
+
+  | The requirement says | Kind | Mind |
+  |---|---|---|
+  | "must not interpenetrate" | nothing to write: the built-in guard | it runs over every pair and copy pair from the first edit |
+  | "touches / rests on" | `contact` | `min_area` where a part must be *seated*: an edge or a corner on a face is distance 0 like a face, so without it a stair whose steps graze their stringers reads green |
+  | "butts / fits / docks" | `mated` | `mode: "coincident"` when the two faces register to each other, `mode: "contained"` when a smaller face seats anywhere on a larger one |
+  | "keep N apart" | `clearance` | the stated gap as `min` |
+  | "embeds / sinks into" | `embedded` | a `min`/`max` depth band; the guard cedes declared pairs to it: plan embeds freely |
+  | a stated dimension, position, height off the ground, or copy count | `extent` / `count` | a number you would otherwise `query` and write into prose |
+
 - **The file sets the owner, the requirement's provenance picks the
   file**, not who types the entry: a constraint the human stated
   goes in `<name>.requirements.star` even when you draft it — and
