@@ -54,7 +54,7 @@ the plan commits (each row's limit changes plans, not parameters):
 | rest a part on a surface | `place` | on-top only, single horizontal plane |
 | butt / fit / dock faces | `mate` + `mated` | planar face sets; a contained joint stays authored, checked by `mated` `mode: "contained"` |
 | select faces | *Face predicates* | triangles, not logical faces; groups drop on topology rebuilds |
-| repeat parts | `array` / `scatter` | transform frame; an `array` of `count` 0 leaves its output absent |
+| repeat parts | `array` / `scatter` | an `array`'s steps compose about the world origin, and one of `count` 0 leaves its output absent |
 | terrain / relief | `grid`, `noise_displace`, `extrude`, `boolean` | an output is a closed solid: terrain is a displaced sheet plus the `extrude` that closes it; a scatter *target* may stay open |
 | chamfer edges | `bevel` | convex solids only |
 | turn a rotational part | `revolve` | an open profile closes to the axis, a ring / torus is `closed = True`; `segments` steps span `arc_deg`, not the circle |
