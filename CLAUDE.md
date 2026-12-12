@@ -134,7 +134,7 @@ converted at the edges (the +Z-forward flip is the precedent).
     points and may name anything in the repository.
 4. **The agent guide grows by trigger lines, not prose.** A new
     feature ships its agent documentation as a `moraine docs` section
-    plus at most one guide line — a routing-table row or a
+    plus at most one guide trigger — a routing-table row or a
     when-to-read pointer naming the moment it applies. Prose
     residence in `src/moraine3d/docs/guide.md` requires the admission
     test, with the passing criterion named in the commit message: the
@@ -142,7 +142,8 @@ converted at the edges (the +Z-forward flip is the precedent).
     reference section the guide routes to catches it), or the line
     changes the subject, structure, or public surface before building
     starts, or it is needed every session. The guide's declared line
-    budget is test-enforced (`tests/test_design_refs.py`): an addition
+    budget is test-enforced (`tests/test_design_refs.py`), a line past
+    70 columns counting as the lines it would wrap to: an addition
     displaces a line, moves to `moraine docs` or the error channel, or
     raises the budget as a deliberate, reviewable diff. The budget
     bounds how many rules compete for the agent's attention, not

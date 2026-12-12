@@ -18,7 +18,7 @@ This guide carries the rules that must shape an asset *before* the
 tool can speak; the reference carries the contracts to consult while
 composing, and everything else lives in `--help` or the error
 channel.
-<!-- budget: 405 lines -->
+<!-- budget: 427 lines of 70 columns -->
 
 ## What can and cannot be built {#scope}
 

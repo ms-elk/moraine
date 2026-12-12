@@ -208,7 +208,8 @@ def test_no_provenance_in_code():
 
 
 GUIDE = SRC_ROOT / "docs" / "guide.md"
-GUIDE_BUDGET = re.compile(r"budget: (\d+) lines")
+GUIDE_COLUMNS = 70
+GUIDE_BUDGET = re.compile(rf"budget: (\d+) lines of {GUIDE_COLUMNS} columns")
 # A backticked pointer, possibly wrapped across a line; the grammar
 # placeholders (`<section>`, `…`) and the bare listing are not pointers.
 GUIDE_DOCS_POINTER = re.compile(r"`moraine docs\s+([^`<…]+?)`")
@@ -234,21 +235,28 @@ def test_guide_docs_pointers_resolve(capsys):
 
 
 def test_guide_holds_its_declared_budget():
-    """The guide declares its own size ("budget: N lines", a comment
-    under its preamble): the file may not
+    """The guide declares its own size ("budget: N lines of 70
+    columns", a comment under its preamble): the file may not
     exceed the budget it declares, so a feature landing cannot grow
     the guide silently — the addition displaces a line, moves to
     `moraine docs` or the error channel (CLAUDE.md document rule 4), or
-    raises the declared budget as a reviewable diff."""
+    raises the declared budget as a reviewable diff. A line past 70
+    columns counts as the lines it would wrap to, so a table row
+    weighs what the same text weighs as prose."""
     text = GUIDE.read_text(encoding="utf-8")
     m = GUIDE_BUDGET.search(text)
-    assert m, "guide.md declares no 'budget: N lines' in its preamble"
+    assert m, (
+        f"guide.md declares no 'budget: N lines of {GUIDE_COLUMNS} columns'"
+        f" in its preamble"
+    )
     budget = int(m.group(1))
-    lines = text.count("\n")
+    lines = sum(max(1, -(-len(line) // GUIDE_COLUMNS)) for line in text.splitlines())
     assert lines <= budget, (
-        f"guide.md is {lines} lines against its declared budget of"
-        f" {budget} — displace a line, move content to moraine docs or"
-        f" the error channel, or raise the budget deliberately"
+        f"guide.md is {lines} lines of {GUIDE_COLUMNS} columns (a longer"
+        f" line counts as the lines it would wrap to) against its"
+        f" declared budget of {budget} — displace a line, move content"
+        f" to moraine docs or the error channel, or raise the budget"
+        f" deliberately"
     )
 
 
