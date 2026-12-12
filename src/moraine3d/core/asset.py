@@ -785,8 +785,10 @@ def loads(text: str) -> Asset:
         hint = (
             "; 'time' is a reserved name, not a root key - delete that line"
             if "time" in unknown_root else
-            "; the root carries 'build_version', the stamp 'moraine build' "
-            "writes - rebuild the recipe rather than edit the IR"
+            "; a root 'version' is from a file written before recipes, and "
+            "nothing migrates one: the IR is what 'moraine build' writes "
+            "from a recipe, stamped 'build_version' - write the asset as a "
+            "recipe (<name>.star)"
             if "version" in unknown_root else ""
         )
         raise AssetError(

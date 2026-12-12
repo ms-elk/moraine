@@ -1591,6 +1591,65 @@ def test_channels_refuse_a_request_sent_for_another_root(tmp_path, monkeypatch):
     assert resp.status == 200
 
 
+def test_a_wrong_root_above_the_server_is_told_to_name_the_project(tmp_path, monkeypatch):
+    """DESIGN 8.2: a refusal names the shortest path to a fix. A caller
+    whose root holds what the server serves is told to name the
+    project, by a path a command resolves to this server and to the
+    asset it holds from any working directory, in every form a server
+    is started in; a root elsewhere is told to start a server of its
+    own."""
+    import re
+    import urllib.parse
+
+    from moraine3d.app import cli
+    from moraine3d.app.server import ROOT_HEADER
+    from moraine3d.core import sources
+
+    def refused(server, root):
+        resp = server._refuse_other_root(
+            _Request({}, headers={ROOT_HEADER: urllib.parse.quote(str(root))})
+        )
+        return json.loads(resp.body)["error"]["message"]
+
+    def advised(server):
+        [named] = re.findall(r"pass '(.+?)' as the command's project", refused(server, tmp_path))
+        return named
+
+    def ir(where, name):
+        where.mkdir(parents=True, exist_ok=True)
+        (where / f"{name}.mora").write_text(_ASSET, encoding="utf-8", newline="\n")
+        return where / f"{name}.mora"
+
+    root = projects.write_project(
+        tmp_path / "kit" / "tower", _ASSET, name="tower", subassets={"leg": _ASSET},
+    )
+    (tmp_path / "yard" / ".moraine").mkdir(parents=True)
+    forms = {
+        "the root asset": root,
+        "a sub-asset": root.parent / "subassets" / "leg.star",
+        "an IR under build/": ir(root.parent / "build", "tower"),
+        "an IR with no recipe": ir(tmp_path / "loose" / "crate", "crate"),
+        "a workspace member": projects.write_project(tmp_path / "yard" / "shed", _ASSET, name="shed"),
+    }
+    served_alone = {form: MoraineServer(path) for form, path in forms.items()}
+    shared = _ws_server(tmp_path, monkeypatch)
+    (tmp_path / "away").mkdir()
+    monkeypatch.chdir(tmp_path / "away")
+    for form, server in served_alone.items():
+        named = advised(server)
+        project, sent_root = cli._addressed_project(named)
+        assert sent_root == server.watch_root, form
+        assert server._resolve_project(project)[0] == server.asset_path, form
+        assert sources.resolve(named).resolve() == server.asset_path, form
+    assert advised(served_alone["the root asset"]) == str(root.parent)
+    named = advised(shared).replace("<project>", "beta")
+    assert cli._addressed_project(named) == ("beta", shared.watch_root)
+    for server in (*served_alone.values(), shared):
+        message = refused(server, tmp_path / "elsewhere")
+        assert "as the command's project" not in message
+        assert "run 'moraine serve' on that root" in message
+
+
 def test_a_root_header_the_filesystem_cannot_spell_is_a_wrong_root(tmp_path):
     """A root header that unquotes to a path the filesystem cannot
     spell (an embedded NUL) answers `wrong_workspace` like any foreign

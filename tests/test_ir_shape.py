@@ -66,11 +66,14 @@ def test_a_document_without_a_stamp_is_refused(stamp):
 
 def test_a_schema_number_is_refused_naming_the_stamp():
     """DESIGN 4.1: the IR has no version of its own; a root `version`
-    is an unknown key, and the refusal names what the root carries."""
+    is an unknown key, and the refusal names what the root carries
+    and that the file predates recipes, which no rebuild mends."""
     with pytest.raises(AssetError) as e:
         _loads(_doc(version=0))
     assert e.value.code == "bad_root"
     assert "build_version" in e.value.message
+    assert "before recipes" in e.value.message
+    assert "rebuild the recipe" not in e.value.message
 
 
 def test_sites_round_trip_on_nodes_asserts_and_knobs():

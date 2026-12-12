@@ -385,21 +385,56 @@ class MoraineServer:
         if raw is None:
             return None
         root = Path(urllib.parse.unquote(raw))
+        under = False
         try:
-            if root.resolve() == self.watch_root:
+            asked = root.resolve()
+            if asked == self.watch_root:
                 return None
+            under = asked in self.watch_root.parents
         except (ValueError, OSError):
             # A header the filesystem cannot even spell (an embedded
             # NUL) is a wrong root, not a server error.
             pass
+        second = (
+            f"run 'moraine serve' on that root with --port <other>, and "
+            f"pass the same --port here"
+        )
+        if not under:
+            advice = second
+        else:
+            # What this server holds lies under the caller's root, so
+            # naming it is the short way and a second server the long.
+            # In full: the command resolves a project from where it is
+            # run, which need not be the root it speaks for.
+            named = (
+                self.watch_root / "<project>" if self.workspace
+                else self._own_argument()
+            )
+            advice = (
+                f"what it serves lies under that root, so pass '{named}' "
+                f"as the command's project; for another project of that "
+                f"root, {second}"
+            )
         err = MoraineError(
             "wrong_workspace",
             f"the server on port {self.port} serves '{self.watch_root}', "
-            f"not '{root}'; run 'moraine serve' on that root with --port "
-            f"<other>, and pass the same --port here",
+            f"not '{root}'; {advice}",
             serves=str(self.watch_root),
         )
         return wire.refusal(err, 400)
+
+    def _own_argument(self) -> Path:
+        """The project argument that names what a single-project server
+        holds (DESIGN 6): the project directory where a command resolves
+        it to the served asset, else the asset file. A directory with no
+        recipe, serving an IR, resolves to nothing, and one serving a
+        sub-asset to its root asset."""
+        try:
+            if sources_mod.resolve(self.project_dir).resolve() == self.asset_path:
+                return self.project_dir
+        except MoraineError:
+            pass
+        return self.asset_path
 
     def _resolve_project(self, name) -> tuple[Path, str | None]:
         """The asset a server channel addresses (DESIGN 7.2): ``None``
