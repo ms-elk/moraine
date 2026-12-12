@@ -16,9 +16,9 @@ OUT_DEFAULT = "exports"
 def out_dir(out: str, project_dir: Path) -> Path:
     """Where an export of this project lands (DESIGN 6). A relative -o
     anchors to the project, not the shell cwd: an export is a project
-    artifact, so the guide's `-o exports/` idiom lands inside the
-    project from any invocation directory. screenshot -o stays
-    cwd-relative by design - a screenshot is a session artifact."""
+    artifact, so `-o exports/` lands inside the project from any
+    invocation directory. screenshot -o stays cwd-relative by design -
+    a screenshot is a session artifact."""
     path = Path(out)
     if not path.is_absolute():
         # Windows drive-relative ('D:exports') and rooted ('\\exports')

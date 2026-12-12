@@ -400,9 +400,9 @@ def test_docs_command_lists_and_slices(capsys):
 
 
 def test_docs_resolves_full_title_prefix_and_hints_on_titles(capsys):
-    """The guide names sections by their title head ("Asset assertions",
-    "Face predicates"): a case-insensitive full-title prefix that covers
-    the first token resolves, and the near-miss hint searches full titles
+    """The guide names a section by its title head ("Face predicates"):
+    a case-insensitive full-title prefix that covers the first token
+    resolves, and the near-miss hint searches full titles
     (`assertions`), not only first tokens."""
     import json
 

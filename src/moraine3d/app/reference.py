@@ -224,7 +224,7 @@ def _resolve(q: str, headings: list, names: list[str]) -> int | None:
     """The heading a lowercased query names, by its index."""
     # Exact first-token or full-title match first; else a case-insensitive
     # full-title prefix that covers at least the first token (the guide
-    # names sections like "Asset assertions" whose heading carries a
+    # names sections like "Face predicates" whose heading carries a
     # trailing qualifier; a partial token like `checker` stays a near miss).
     exact = [
         n for n, (_f, _i, _l, title) in enumerate(headings)
