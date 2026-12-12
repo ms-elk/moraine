@@ -16,13 +16,9 @@ patterns; `api` is every builtin with its arguments) and names the
 examples it cites; `moraine --help` lists the commands.
 This guide carries the rules that must shape an asset *before* the
 tool can speak; the reference carries the contracts to consult while
-composing. A line earns its place here only if the violation it
-guards is **silent** (no check, no error, and no reference section
-this guide routes to catches it), or it changes the **subject,
-structure, or public surface** before building starts, or it is
-needed **every session** — everything else lives in `moraine docs`,
-`--help`, or the error channel.
-<!-- budget: 409 lines -->
+composing, and everything else lives in `--help` or the error
+channel.
+<!-- budget: 405 lines -->
 
 ## What can and cannot be built {#scope}
 

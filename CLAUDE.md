@@ -136,17 +136,19 @@ converted at the edges (the +Z-forward flip is the precedent).
     feature ships its agent documentation as a `moraine docs` section
     plus at most one guide line — a routing-table row or a
     when-to-read pointer naming the moment it applies. Prose
-    residence in `src/moraine3d/docs/guide.md` requires the guide
-    preamble's admission test (silent violation / plan-shaping /
-    needed every session), with the passing criterion named in the
-    commit message. The guide's declared line budget is test-enforced
-    (`tests/test_design_refs.py`): an addition displaces a line,
-    moves to `moraine docs` or the error channel, or raises the
-    budget as a deliberate, reviewable diff. The budget bounds how
-    many rules compete for the agent's attention, not tokens: what an
-    agent reads before its first recipe line is mostly `moraine
-    docs`, so a line leaves by the admission test, never to make
-    room. When a rule's moment is a command, prefer the strongest
+    residence in `src/moraine3d/docs/guide.md` requires the admission
+    test, with the passing criterion named in the commit message: the
+    violation the line guards is silent (no check, no error, and no
+    reference section the guide routes to catches it), or the line
+    changes the subject, structure, or public surface before building
+    starts, or it is needed every session. The guide's declared line
+    budget is test-enforced (`tests/test_design_refs.py`): an addition
+    displaces a line, moves to `moraine docs` or the error channel, or
+    raises the budget as a deliberate, reviewable diff. The budget
+    bounds how many rules compete for the agent's attention, not
+    tokens: what an agent reads before its first recipe line is mostly
+    `moraine docs`, so a line leaves by the admission test, never to
+    make room. When a rule's moment is a command, prefer the strongest
     carrier — that command's own output or error text — over any
     document.
 
