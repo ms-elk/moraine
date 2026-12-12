@@ -28,9 +28,9 @@ winding · UVs v-down, (0, 0) at the texture's top-left. Engine
 conversions happen only in export profiles, never in the asset.
 
 The kernel builds rule-describable structure: primitive stock (box,
-cylinder, sphere, grid) shaped by displacement, extrusion,
-revolution, booleans, chamfers, and instancing. Check the subject
-against what has **no operator** before committing to it:
+cylinder, sphere, grid) and profiles turned or swept, shaped by
+displacement, extrusion, booleans, chamfers, and instancing. Check the
+subject against what has **no operator** before committing to it:
 
 - Neither `revolve` nor `sweep` takes an outline with a hole, which
   is two solids and a `boolean`.
