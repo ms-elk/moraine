@@ -55,6 +55,13 @@ Each operator module exposes:
   actually flows to the output; default = all. Reference-only inputs
   (scatter's target, place's anchor base) are excluded so graph walks
   about the output's surface do not follow them.
+- ``cutter_inputs(params, count) -> indices`` (optional module function;
+  absent = none): the inputs that only cut (``boolean``'s inputs past
+  the first under ``difference``). A function, not a constant, because
+  the answer depends on params. Their surface does reach the output,
+  so they stay carried; the drop warnings (walks.attribute_drop_warnings)
+  leave their slots and face groups out, which the result was never to
+  carry, and still name their material (DESIGN 4.1).
 - ``PLACEMENT`` (optional; absent = the op reshapes geometry): how the
   output's vertex positions relate to the carried input's —
   ``"identity"`` (untouched: tag, material, unwrap, smooth_normals),

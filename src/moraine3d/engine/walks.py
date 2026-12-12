@@ -17,25 +17,41 @@ from ..ops import smooth_normals
 from .evaluator import Evaluation, _carried_refs, _material_policy
 
 
-def _downstream_maps(ev: Evaluation) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """Root-asset carried adjacency (input -> evaluated consumers) and
-    output node -> output names — built once per warning pass."""
+def _shipped_refs(node, *, cutters: bool) -> list[str]:
+    """The carried inputs of ``node`` (``CARRIED_INPUTS``) whose surface
+    its value ships. ``cutters`` says whether the inputs that only cut
+    (``cutter_inputs``) count: they do for a material, bound to the
+    faces a cutter leaves in the result, and do not for slots and face
+    groups, which index a surface the result was never to carry."""
+    op = ops.get(node.op)
+    carried = getattr(op, "CARRIED_INPUTS", None)
+    only_cut = getattr(op, "cutter_inputs", None)
+    cut = (
+        frozenset(only_cut(node.params, len(node.inputs)))
+        if only_cut is not None and not cutters else ()
+    )
+    return [
+        ref for i, ref in enumerate(node.inputs)
+        if (carried is None or i in carried) and i not in cut
+    ]
+
+
+def _downstream_map(ev: Evaluation, *, cutters: bool) -> dict[str, list[str]]:
+    """Root-asset shipped adjacency (input -> evaluated consumers),
+    with or without the inputs that only cut."""
     down: dict[str, list[str]] = {}
     for nid, node in ev.root.nodes.items():
         if ev.root_record(nid) is None:
             continue
-        for ref in _carried_refs(node):
+        for ref in _shipped_refs(node, cutters=cutters):
             down.setdefault(ref, []).append(nid)
-    by_node: dict[str, list[str]] = {}
-    for name, nid in ev.root.outputs.items():
-        by_node.setdefault(nid, []).append(name)
-    return down, by_node
+    return down
 
 
 def _reached_outputs(node_id: str, down: dict, by_node: dict) -> list[str]:
     """Root output names whose surface the node's value flows into
-    (downstream along carried inputs); empty for a value that only
-    anchors, targets, or cuts and never itself ships."""
+    (downstream along ``down``); empty for a value that never itself
+    ships."""
     reached: list[str] = []
     seen: set[str] = set()
     stack = [node_id]
@@ -57,12 +73,25 @@ def attribute_drop_warnings(ev: Evaluation) -> list[dict]:
     the dropped slot, group, or material is still absent at some
     root output the node's value flows into. A loss re-authored
     downstream (``unwrap`` after the boolean, the material re-bound
-    as the part's last node) never ships, and a value that only cuts
-    or anchors reaches no output — neither is reported. Only
-    meaningful after ``records()``/``results()``.
+    as the part's last node) never ships, a value that only anchors
+    reaches no output, and neither do the slots and face groups of
+    one that only cuts — none is reported. A cutter's material is:
+    the faces it leaves ship. Only meaningful after
+    ``records()``/``results()``.
     """
     warnings: list[dict] = []
-    down, by_node = _downstream_maps(ev)
+    down = _downstream_map(ev, cutters=False)
+    down_material = _downstream_map(ev, cutters=True)
+    by_node: dict[str, list[str]] = {}
+    for name, nid in ev.root.outputs.items():
+        by_node.setdefault(nid, []).append(name)
+
+    def shipping(reached: list[str]) -> dict[str, dict]:
+        # An output without copies is absent (DESIGN 4.1): nothing
+        # of it ships, so no loss reaches it.
+        stats = {name: ev.root_record(ev.root.outputs[name]).stats for name in reached}
+        return {n: st for n, st in stats.items() if not no_copies(st)}
+
     for node_id, node in ev.root.nodes.items():
         if ev.root_record(node_id) is None:
             continue
@@ -74,28 +103,20 @@ def attribute_drop_warnings(ev: Evaluation) -> list[dict]:
         dropped: set[str] = set()
         materials: set[str] = set()
         groups: set[str] = set()
-        for ref in node.inputs:
-            up = ev.root_record(ref)
-            if up is None:
-                continue
-            if attr_drops:
-                dropped.update(stats_attributes(up.stats))
-                groups.update(up.stats.get("groups", {}))
-            if mat_drops and "material" in up.stats:
-                materials.add(up.stats["material"])
+        if attr_drops:
+            for ref in _shipped_refs(node, cutters=False):
+                up = ev.root_record(ref)
+                if up is not None:
+                    dropped.update(stats_attributes(up.stats))
+                    groups.update(up.stats.get("groups", {}))
+        if mat_drops:
+            for ref in _shipped_refs(node, cutters=True):
+                up = ev.root_record(ref)
+                if up is not None and "material" in up.stats:
+                    materials.add(up.stats["material"])
         if not (dropped or groups or materials):
             continue
-        reached = _reached_outputs(node_id, down, by_node)
-        if not reached:
-            continue
-        at_output = {
-            name: ev.root_record(ev.root.outputs[name]).stats for name in reached
-        }
-        # An output without copies is absent (DESIGN 4.1): nothing
-        # of it ships, so no loss reaches it.
-        at_output = {n: st for n, st in at_output.items() if not no_copies(st)}
-        if not at_output:
-            continue
+        at_output = shipping(_reached_outputs(node_id, down, by_node))
         lost_attrs = sorted(
             s for s in dropped
             if any(s not in stats_attributes(st) for st in at_output.values())
@@ -104,7 +125,13 @@ def attribute_drop_warnings(ev: Evaluation) -> list[dict]:
             g for g in groups
             if any(g not in st.get("groups", {}) for st in at_output.values())
         )
-        bare = sorted(name for name, st in at_output.items() if "material" not in st)
+        bare = sorted(
+            name
+            for name, st in shipping(
+                _reached_outputs(node_id, down_material, by_node)
+            ).items()
+            if "material" not in st
+        ) if materials else []
         if lost_attrs:
             outs = sorted(
                 name for name, st in at_output.items()

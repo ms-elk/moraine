@@ -165,3 +165,73 @@ def test_drop_warnings_only_for_losses_that_reach_an_output(tmp_path, monkeypatc
          "params": {"anchor": "top", "mode": "on_top"}},
     ]
     assert warnings_of(anchoring, {"main": "pl"}) == []
+
+
+def test_a_cutter_loses_only_its_material(tmp_path, monkeypatch):
+    """DESIGN 4.1: the slots and face groups of a value that only cuts
+    are not reported. Under ``difference`` the UVs and face groups of
+    an input past the first drop without a warning, and so do those
+    lost upstream of a cutter, while its material, the first input's
+    loss, and every input's under ``union`` and ``intersection`` are
+    still named. A value that cuts in one place and ships in another
+    is named for where it ships."""
+    import json
+
+    monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
+    common = [
+        {"id": "b1", "op": "box", "params": {}},
+        {"id": "b2", "op": "box", "params": {"size": [0.4, 2.0, 0.4]}},
+        {"id": "u2", "op": "unwrap", "inputs": ["b2"], "params": {}},
+        {"id": "g2", "op": "tag", "inputs": ["u2"],
+         "params": {"name": "top", "select": {"normal_y": {"gt": 0.9}}}},
+        {"id": "m2", "op": "material", "inputs": ["g2"], "params": {"name": "paint"}},
+        {"id": "b3", "op": "box", "params": {"size": [2.0, 0.4, 0.4]}},
+        {"id": "u3", "op": "unwrap", "inputs": ["b3"], "params": {}},
+    ]
+
+    def warnings_of(extra, outputs=None):
+        doc = {
+            "build_version": "fixture", "nodes": common + extra,
+            "outputs": outputs or {"main": "d"},
+        }
+        path = tmp_path / "w.mora"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        ev = Evaluation(asset_mod.load(path))
+        ev.records()
+        return walks.attribute_drop_warnings(ev)
+
+    def boolean(node_id, inputs, mode):
+        return {"id": node_id, "op": "boolean", "inputs": inputs, "params": {"mode": mode}}
+
+    # One cutter, then two: of theirs, only the material is named.
+    for inputs in (["b1", "m2"], ["b1", "m2", "u3"]):
+        (w,) = warnings_of([boolean("d", inputs, "difference")])
+        assert w["warning"] == "material_dropped"
+        assert w["materials"] == ["paint"] and w["outputs"] == ["main"]
+    # Slots lost upstream of a cutter reach no output either.
+    cross = boolean("x", ["u2", "u3"], "union")
+    cut_by_cross = [cross, boolean("d", ["b1", "x"], "difference")]
+    assert warnings_of(cut_by_cross) == []
+    # A material lost there does, through the cut.
+    painted_cross = [boolean("x", ["m2", "u3"], "union"), boolean("d", ["b1", "x"], "difference")]
+    (w,) = warnings_of(painted_cross)
+    assert w["warning"] == "material_dropped" and w["node"] == "x"
+    assert w["outputs"] == ["main"]
+    # The same value shipped as an output of its own: named there only.
+    (w,) = warnings_of(cut_by_cross, {"main": "d", "cross": "x"})
+    assert w["node"] == "x" and w["outputs"] == ["cross"]
+    # The first input still ships: its slots are named, the cutter's are not.
+    base = [
+        {"id": "u1", "op": "unwrap", "inputs": ["b1"], "params": {}},
+        {"id": "m1", "op": "material", "inputs": ["u1"], "params": {"name": "steel"}},
+    ]
+    found = {
+        w["warning"]: w
+        for w in warnings_of(base + [boolean("d", ["m1", "m2"], "difference")])
+    }
+    assert sorted(found) == ["attributes_dropped", "material_dropped"]
+    assert found["material_dropped"]["materials"] == ["paint", "steel"]
+    # No input of a union or an intersection only cuts.
+    for mode in ("union", "intersection"):
+        kinds = {w["warning"] for w in warnings_of([boolean("d", ["b1", "m2"], mode)])}
+        assert kinds == {"attributes_dropped", "groups_dropped", "material_dropped"}

@@ -539,9 +539,10 @@ take just the project directory (§4.2).
   op's semantics contract declares per attribute whether it is
   *preserved* or *dropped* — never silent (§5 rubric 5). `validate`
   warns on drops that reach an output — the slot still absent at a
-  root output the value flows into. A loss re-authored downstream, or
-  a value that only cuts or anchors, is not reported (a warning on
-  every cutter trains waiving). The same trait pattern
+  root output the value flows into. A loss re-authored downstream, a
+  value that only anchors, and the slots and face groups of one that
+  only cuts are not reported (a warning on every cutter trains
+  waiving). The same trait pattern
   (`ATTRIBUTE_POLICY`) governs materials (`MATERIAL_POLICY`), named
   face groups (`tag`), and shading (`SHADING_POLICY`): a `boolean`
   output with a curved surface reaching `material` with its flat

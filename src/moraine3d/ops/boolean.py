@@ -35,6 +35,15 @@ PARAMS = frozenset(PARAM_KINDS)
 ATTRIBUTE_POLICY = "dropped"  # CSG rebuilds topology
 
 
+def cutter_inputs(params: dict, count: int) -> tuple[int, ...]:
+    """Indices of the inputs that only cut: under ``difference`` every
+    input past the first is subtracted, so the result was never to
+    carry its attributes or face groups."""
+    if params.get("mode", "union") == "difference":
+        return tuple(range(1, count))
+    return ()
+
+
 def _to_manifold(mesh: Mesh, index: int) -> manifold3d.Manifold:
     import trimesh
 

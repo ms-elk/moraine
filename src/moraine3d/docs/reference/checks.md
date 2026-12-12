@@ -70,8 +70,9 @@ validate's finding, never re-raised in a consumer):
 - `attributes_dropped` / `groups_dropped` / `material_dropped`: a
   topology-rebuilding op dropped slots, face groups, or a material an
   input carried **and the loss reaches an output** (still absent at
-  the outputs named); a loss re-authored downstream, or a value that
-  only cuts or anchors, is not reported.
+  the outputs named); a loss re-authored downstream, a value that
+  only anchors, and the slots and face groups of one that only cuts
+  are not reported.
 - `flat_shading`: a boolean output with curved surface (an edge
   where `smooth_normals` at its default 30 deg would change a normal)
   reaches this material with no shading-replacing op in between; an
