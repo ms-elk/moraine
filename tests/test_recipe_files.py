@@ -517,6 +517,37 @@ def test_a_group_the_asset_declares_and_a_requirement_names_is_warned(tmp_path):
     assert ir(loud)["groups"] == {"shelf": ["board", "posts"]}
 
 
+def test_a_group_the_asset_declares_through_the_requirements_file_is_warned(tmp_path):
+    """DESIGN 5.2: the file is the one whose top level is running, so a
+    group the asset declares by calling a function of its requirements
+    file is the agent's to narrow, and the build warns of it at the
+    line that calls into that file, however deep in the asset's own
+    functions; the same function called from the requirements file's
+    own top level draws none."""
+    shelf = 'def shelf(members):\n    mo.group("shelf", members)\n'
+    theirs = 'mo.assert_clearance(id = "theirs", outputs = ["shelf", "wall"], min = 0.5)\n'
+    head = 'load("asset.requirements.star", "shelf")\n' + _PIECES
+    nested = 'def f0():\n    shelf(["board", "posts"])\n' + "".join(
+        f"def f{i}():\n    f{i - 1}()\n" for i in range(1, 9)
+    ) + "f8()\n"
+    for case, calls, line in (
+        ("direct", 'shelf(["board", "posts"])\n', 5),
+        ("nested", nested, 6),
+    ):
+        loud = build_recipe(
+            tmp_path / case, head + calls,
+            files={"asset.requirements.star": shelf + theirs},
+        )
+        [row] = loud.warnings
+        assert row["warning"] == "group_not_owned" and row["group"] == "shelf"
+        assert row["site"] == f"asset.star:{line}" and row["asserts"] == ["theirs"]
+        assert "declare it at the top level of 'asset.requirements.star'" in row["fix"]
+    quiet = build_recipe(tmp_path / "b", _PIECES, files={
+        "asset.requirements.star": shelf + 'shelf(["board", "posts"])\n' + theirs,
+    })
+    assert quiet.warnings == []
+
+
 def test_a_group_is_declared_once_across_the_two_files(tmp_path):
     """DESIGN 4.1: groups and outputs share one namespace, so a name
     declared in the asset and again in the requirements file is one

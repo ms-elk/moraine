@@ -136,7 +136,7 @@ class Session:
         self.outputs: list[tuple[str, Handle, str]] = []
         # Each group with whether the requirements file declared it: the
         # file whose top level is running, as for an assert (DESIGN 5.2).
-        self.groups: list[tuple[str, object, str, bool]] = []
+        self.groups: list[tuple[str, object, str, bool, str | None]] = []
         self.waivers: list[tuple[object, object, str]] = []
         self.asset_waivers: list[tuple[object, str]] = []
         self.budgets: list[tuple[str, object, str]] = []
@@ -720,9 +720,17 @@ class Session:
         at = sites.where(found)
         given = self._arguments("group", ("name", "outputs"), args, kw, at)
         members = self._plain(given["outputs"], "mo.group 'outputs'", at)
-        self.groups.append(
-            (given["name"], members, at, self._role(found) == REQUIREMENTS),
+        # The innermost line outside the requirements file: where an
+        # asset declares the group, or calls into the human's file.
+        outside = next(
+            (f.site for f in reversed(found)
+             if self.roles.get(f.file) != REQUIREMENTS),
+            None,
         )
+        self.groups.append((
+            given["name"], members, at,
+            self._role(found) == REQUIREMENTS, outside,
+        ))
 
     def _declare_waive(self, found, args, kw):
         at = sites.where(found)
@@ -1015,34 +1023,43 @@ class Session:
             entry["from_param"] = {key: knob.id for key, knob in follows.items()}
             self.derived[entry["id"]] = "; ".join(derived)
 
-    def _unowned_groups(self, declared_at: dict[str, str]) -> list[dict]:
+    def _unowned_groups(self, by_asset: dict[str, tuple[str, str]]) -> list[dict]:
         """The ``group_not_owned`` warnings (DESIGN 5.2): a human-owned
-        entry names a group the asset file declares, so the agent can
-        narrow the requirement's reach with no diff in the human's
-        file."""
+        entry names a group the asset declares, so the agent can narrow
+        the requirement's reach with no diff in the human's file. The
+        asset declares what runs under its top level, a function of
+        the requirements file it calls included."""
         named: dict[str, list[str]] = {}
         for entry in self.asserts:
             if entry["owner"] != "human":
                 continue
             names = self._names(entry)
             for n in sorted(names if isinstance(names, set) else ()):
-                if n in declared_at:
+                if n in by_asset:
                     named.setdefault(n, []).append(entry["id"])
         out = []
         for name, ids in named.items():
-            at = declared_at[name]
-            if self.roles.get(str(at).rsplit(":", 1)[0]) == REQUIREMENTS:
-                continue
+            at, site = by_asset[name]
+            where = f"declare '{name}' in"
+            if site != at:
+                # The line is the human's and a call of the asset's
+                # runs it. The call may not be one that can move (its
+                # arguments are the asset's), so the fix names where
+                # the declaration belongs.
+                where = (
+                    f"'{name}' is declared under a call the asset makes; "
+                    f"declare it at the top level of"
+                )
             out.append({
                 "warning": "group_not_owned",
                 "group": name,
-                "site": str(at),
+                "site": site,
                 "count": len(ids),
                 "asserts": ids[:LISTED],
                 "fix": (
-                    f"declare '{name}' in '{self.requirements_file}', beside "
-                    f"the requirement that names it, so its members change "
-                    f"only with the human's file"
+                    f"{where} '{self.requirements_file}', beside the "
+                    f"requirement that names it, so its members change only "
+                    f"with the human's file"
                 ),
             })
         return out
@@ -1087,7 +1104,8 @@ class Session:
 
         groups: dict[str, list] = {}
         declared_at: dict[str, str] = {}
-        for name, members, at, human in self.groups:
+        by_asset: dict[str, tuple[str, str]] = {}
+        for name, members, at, human, outside in self.groups:
             if isinstance(name, str) and name in groups:
                 raise self.fail(
                     "bad_group",
@@ -1104,6 +1122,8 @@ class Session:
             absent.update(lost)
             groups[name] = members
             declared_at[name] = at
+            if not human:
+                by_asset[name] = (str(at), outside)
         checks: dict[str, dict] = {}
         for output, check, at in self.waivers:
             if not isinstance(output, str) or not isinstance(check, str):
@@ -1195,7 +1215,7 @@ class Session:
                     raise
                 raise BuildError(e.code, f"{e.message}; {how}", **e.detail) from None
 
-        self.warnings = self._unowned_groups(declared_at)
+        self.warnings = self._unowned_groups(by_asset)
 
         doc: dict = {"build_version": stamp, "nodes": list(self.nodes.values())}
         if self.params:
