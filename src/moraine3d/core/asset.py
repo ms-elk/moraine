@@ -469,7 +469,8 @@ def check_parent_tree(parents: dict, raw_outputs, groups) -> None:
     """The ``parents`` entries together (DESIGN 4.1): every child is an
     output or another parent; a parent is held by one parent at most;
     and no parent holds itself, at any depth. An output may be held by
-    several parents, each holding one placement of it."""
+    several parents, each holding one placement of it. Every placement
+    is finite, and so is every node an export writes."""
     held_by: dict[str, str] = {}
     for pname, entry in parents.items():
         for child in entry["children"]:
@@ -518,6 +519,20 @@ def check_parent_tree(parents: dict, raw_outputs, groups) -> None:
                 )
             if len(chain) > len(parents):  # pragma: no cover - a cycle not through pname
                 break
+    # Where the numbers are needed: a command that evaluates nothing
+    # loads no kernel.
+    from .placement import nonfinite_parent
+
+    lost = nonfinite_parent(parents)
+    if lost is not None:
+        raise AssetError(
+            "bad_parent",
+            f"parent '{lost}' puts what it holds nowhere finite: its "
+            f"'translate', 'pivot', and 'rotate_deg', composed with the "
+            f"parents above it, overflow; bring its 'translate' and "
+            f"'pivot', and theirs, into range",
+            parent=lost,
+        )
 
 
 def takable_names(raw_outputs, absent) -> frozenset[str]:

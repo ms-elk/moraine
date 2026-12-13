@@ -48,8 +48,8 @@ viewers. The first export profile is `gltf`, verified on Unity (URP)
 via glTFast (§9.1). The guarantee Moraine makes is *engineering
 quality*: correct real-world scale, clean topology, batching-friendly
 materials, deterministic naming, style-consistent modular kits, and a
-part hierarchy with its instancing kept through export — the
-structure that pivots and LODs are added to (§9.1).
+part hierarchy with its pivots and instancing kept through export —
+the structure LODs are added to (§9.1).
 
 ### 1.2 Why Moraine (positioning)
 
@@ -508,11 +508,14 @@ take just the project directory (§4.2).
   outermost first and then the output (`car/wheel_fl/tire`), and an
   output no parent holds has the path of its name. A placement's
   matrix in a frame is the product of the parents below that frame,
-  outermost first. Parents share the namespace of outputs and
+  outermost first. Every placement's matrix is finite, and so is the
+  translation each parent's node is written with (§9.1): finite
+  numbers can compose to one that is not. Parents share the
+  namespace of outputs and
   groups. A parent skips a child that is absent, and is absent
   itself when every child is. Absent when the asset declares none.
-  Evaluation and the cache ignore the key: an output's value is its
-  unplaced form.
+  The export writes the hierarchy as nodes (§9.1). Evaluation and the
+  cache ignore the key: an output's value is its unplaced form.
 - **Optional root `"optional"`:** the outputs and parents the human
   made optional, each with the knob that excuses it, `"optional":
   {"lamp_base": "lamp"}`, declared by `mo.optional` (§5.2).
@@ -544,7 +547,9 @@ take just the project directory (§4.2).
   counts multiplied in (the `stats` number); `parts` — exportable
   parts (§9: mesh outputs; an instanced output is one part, an image
   output none; `objects` was rejected as naming nothing in the asset
-  format or glTF). `validate` checks each declared key on its own,
+  format or glTF). `triangles` and `parts` count an output once for
+  each placement (`parents`, above), each being drawn, and a parent
+  is no part itself. `validate` checks each declared key on its own,
   and a key outside the vocabulary is refused as unknown, never
   silently unchecked. Evaluation ignores the key.
 - **Instancing is first-class:** scatter/array nodes emit
@@ -2722,7 +2727,8 @@ report in the default form (below). `recompute` is taken after the
 gate has run and before the first write, so it covers every node the
 command evaluated, a referenced asset's outputs that no root output
 consumes among them (§4.6). `outputs` is the per-output record the
-manifest holds. `ok` is true only when the gate is green, no node
+manifest holds, an output parents hold listing the paths of its
+`placements` (§4.1). `ok` is true only when the gate is green, no node
 mismatched, and both files are written. A red gate or a mismatched
 node writes nothing, and the last good export stays: a GLB from
 values the cache disagrees with is not an export to trust. A write
@@ -2800,6 +2806,13 @@ as rendered totals with instance counts multiplied in, and
 `asset.materials` (`count`, `identities`, the declared `budget` when
 present) from cached metadata alone. Content identity is `validate`'s
 job, and the two counts agree whenever the uniqueness gate is green.
+The rollup counts an output parents hold (§4.1) once for each
+placement. The output's own entry keeps the numbers of the unplaced
+form and lists the placements' paths under `placements`.
+`asset.bounds` holds each placement where its parents put it, as the
+box around the corners of its unplaced box: exact under a move or a
+quarter turn, and under any other turn a box that holds the placed
+part and may exceed it (the exact one would load the value).
 
 **`validate --param ID=VALUE`**, repeatable, judges one project
 under the values given for its declared knobs: each takes precedence
@@ -3971,16 +3984,46 @@ it would lose geometry). The same writer serves the viewer
   first content: measure that path, then emit MetallicSmoothness
   there, never in `gltf`.
 - Preserves part hierarchy and pivots (animation and LOD depend on
-  this — never flatten to a single mesh). v1 scope: the hierarchy is
-  exactly the named-output level. Each named output that is not
-  absent (§4.1) is one part,
-  parts are never merged, and every part's pivot is the asset origin
-  (author assets so the origin is the natural pivot). A richer
-  `Assembly` value type is tracked
+  this — never flatten to a single mesh). The hierarchy is the
+  declared parents (§4.1). Each named output that is not absent is
+  one mesh, written once in its unplaced form, and one node of the
+  output's name draws it for each placement: a root node where no
+  parent holds the output, and otherwise a node under each parent
+  that holds it and none at the root. Parts are never merged. A
+  parent that is not absent is a node of its name. The node's
+  rotation is the parent's turn, and its translation is the parent's
+  `translate`, less the `pivot` of the parent that holds it where
+  one does. An output's node under a parent carries the translation
+  `−pivot` alone. The nodes down a path so multiply to the
+  placement's matrix (§4.1), and the origin of a parent's node is
+  its pivot, the point an engine turns it about. An output no parent
+  holds has the asset origin for its pivot. A node carries no
+  `translation` where it does not move and no `rotation` where it
+  does not turn. A name may recur, so nodes are told apart by path.
+  The writer adds no node and drops none: a parent that holds one
+  child and moves nothing stays, since a node is a name its consumer
+  holds on to and must not come and go with the numbers. A hierarchy
+  carried through `asset_ref` is tracked
   (Future Work: Other tracked extensions).
-- Preserves instancing (`EXT_mesh_gpu_instancing`).
-- Writes the parts in the order of their names, case folded, and the
-  materials in the order the parts first use them. A recipe
+- An importer may make a lone root node the imported object itself,
+  so that the node's transform becomes the object's own, which
+  placing the object in a scene replaces, and its name gives way to
+  the file's (the verified consumer does both). Where the export's
+  one root node is a parent written with a transform, the profile
+  says so: `root_parent_placed`, a `warnings` row that gates nothing,
+  whose fix holds that parent under an outer one left at its
+  defaults (`mo.parent("door_unit", ["door"])`), so the lone root
+  carries no transform and the placement stays inside the asset. The
+  row's test is the writer's own test of whether it writes the node
+  a transform, so a parent that names a `pivot` and moves nothing
+  draws it too.
+- Preserves instancing (`EXT_mesh_gpu_instancing`). An instanced
+  output parents hold keeps its copies under each: every node that
+  draws it carries the extension over the same accessors.
+- Writes the meshes in the order of the outputs' names, case folded,
+  the nodes of each level in the order of theirs, a node before the
+  nodes it holds, and the
+  materials in the order the meshes first use them. A recipe
   refactored into functions and loops declares its outputs in another
   order, and the same content then exports the same bytes, so a
   byte-identical re-export stays the evidence that nothing changed.
@@ -3988,7 +4031,8 @@ it would lose geometry). The same writer serves the viewer
   every refactor would carry the order by hand.)
 - Validation: every output is a mesh, normals present, UVs present
   (advisory on an untextured output, blocking on a textured one),
-  instance transforms TRS-representable. These are the
+  instance transforms TRS-representable, and the advisory
+  `root_parent_placed` above. These are the
   profile's own checks, some stricter than the specification (a part
   without normals imports flat-shaded: conforming, and almost never
   the intent). Scale sanity is a plain `validate` check, and naming
@@ -4086,8 +4130,8 @@ semantics cannot be retrofitted.*)
 5. `op_impl_version` inside every cache key (§4.5).
 6. Instancing represented as instancing, end to end (§4.1, §9.1).
 7. Named multiple outputs per graph; deterministic export naming (§4.1).
-8. Part hierarchy + pivots preserved through export (§9.1; v1 scope: flat
-   named-output parts, pivot = asset origin).
+8. Part hierarchy + pivots preserved through export (§9.1: the
+   declared parents as nodes, each at its pivot).
 9. Reserved name `time`, in the schema and the Viewer Protocol (§4.1,
    §7.2).
 10. Recipes compute numbers, operators compute geometry: a recipe
@@ -4486,8 +4530,9 @@ order, all pending profile data:
 
 ### Other tracked extensions
 
-- An `Assembly`/`Part` value type (nested parts, local pivots, stable
-  part ids) if kit assembly outgrows flat named outputs (§9.1).
+- An `Assembly`/`Part` value type (a hierarchy an `asset_ref`
+  carries, stable part ids) if kit assembly outgrows parents declared
+  per asset (§9.1).
 - `alpine` path-traced client (§7.2). A final-quality look at a
   finished asset feeds the human's acceptance (P4). It is a beauty
   check, not a verification tier (§8.3 is untouched). Guards: it is

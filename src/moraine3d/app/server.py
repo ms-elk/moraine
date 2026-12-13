@@ -629,7 +629,7 @@ class MoraineServer:
             # hand — no value loads, no cache reads. A preview payload
             # rolls up the preview, so the totals describe what the tab
             # displays.
-            "asset": stats_mod.asset_rollup(stats, len(sc.nodes)),
+            "asset": stats_mod.asset_rollup(stats, len(sc.nodes), sc.parents),
         }
         # Schema after overrides: values reflect the current preview.
         # Tiers re-derive every build (DESIGN 7.2): a text override can

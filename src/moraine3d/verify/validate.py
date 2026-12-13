@@ -15,6 +15,7 @@ import trimesh
 
 from ..core import asserts as vocab
 from ..core.asset import BUDGET_ORDER, KNOWN_BUDGETS
+from ..core.placement import Tree
 from ..core.mesh import (
     DEGEN_HEIGHT_TOL,
     NEUTRAL_MATERIAL_NAME,
@@ -307,21 +308,29 @@ def _append_material_name_checks(
 def check_budgets(
     values: dict[str, Value],
     budgets: dict[str, int],
+    tree: Tree | None = None,
 ) -> list[dict]:
     """Asset-declared budgets (DESIGN 4.1/9.1), gating like asserts:
     one entry per declared key, each judged on its own, in the
     vocabulary's order. A budget counts what the asset's outputs ship,
     reference-borne content included, and ``values`` holds no absent
-    output."""
+    output. ``tree`` is the asset's placements over those outputs: an
+    output parents hold ships once under each."""
     unknown = set(budgets) - KNOWN_BUDGETS
     if unknown:  # the loader rejects these; a direct caller must not get a silent pass
         raise ValueError(f"unknown budget(s) {sorted(unknown)}")
     return [
-        _BUDGETS[key](values, budgets[key]) for key in BUDGET_ORDER if key in budgets
+        _BUDGETS[key](values, budgets[key], tree)
+        for key in BUDGET_ORDER if key in budgets
     ]
 
 
-def _materials_budget(values: dict[str, Value], limit: int) -> dict:
+def _placed(tree: Tree | None, name: str) -> int:
+    """How many times an output is placed: once without parents."""
+    return 1 if tree is None else tree.count(name)
+
+
+def _materials_budget(values: dict[str, Value], limit: int, tree=None) -> dict:
     """``materials``: distinct material identities the asset ships —
     content identities (name + params + textures) over every mesh
     output, identities arriving through a reference included (a budget
@@ -376,13 +385,15 @@ def _materials_budget(values: dict[str, Value], limit: int) -> dict:
 _LISTED_OUTPUTS = 3
 
 
-def _triangles_budget(values: dict[str, Value], limit: int) -> dict:
+def _triangles_budget(values: dict[str, Value], limit: int, tree=None) -> dict:
     """``triangles``: the rendered triangle total, each instanced
-    output's prototype multiplied by its copies (DESIGN 4.1) — the
-    number ``stats`` rolls up as ``asset.tris``."""
+    output's prototype multiplied by its copies, and each output by
+    its placements (DESIGN 4.1) — the number ``stats`` rolls up as
+    ``asset.tris``."""
     drawn = {
         name: len(proto_of(value).faces)
         * (len(value.transforms) if isinstance(value, Instances) else 1)
+        * _placed(tree, name)
         for name, value in values.items() if not isinstance(value, Image)
     }
     count = sum(drawn.values())
@@ -399,17 +410,26 @@ def _triangles_budget(values: dict[str, Value], limit: int) -> dict:
     return entry
 
 
-def _parts_budget(values: dict[str, Value], limit: int) -> dict:
+def _parts_budget(values: dict[str, Value], limit: int, tree=None) -> dict:
     """``parts``: the exportable parts (DESIGN 4.1, 9.1) — a mesh
-    output is one, an instanced output one, an image output none — the
-    number ``stats`` rolls up as ``asset.parts``."""
-    count = sum(1 for value in values.values() if not isinstance(value, Image))
+    output is one, an instanced output one, an image output none, and
+    an output parents hold one for each placement — the number
+    ``stats`` rolls up as ``asset.parts``."""
+    placed = {
+        name: _placed(tree, name)
+        for name, value in values.items() if not isinstance(value, Image)
+    }
+    count = sum(placed.values())
     entry: dict = {"budget": "parts", "ok": count <= limit, "count": count, "limit": limit}
     if count > limit:
+        held = (
+            ", an output parents hold as one for each placement"
+            if count > len(placed) else ""
+        )
         entry["fix"] = (
             f"{count} parts exceed the declared budget of {limit} (every "
             f"geometry output ships as one part, an instanced output as "
-            f"one); put under one output what needs no part of its own, or "
+            f"one{held}); put under one output what needs no part of its own, or "
             f"ask the human to raise mo.budget(parts = {count}) in the "
             f"requirements file if the budget was wrong"
         )
@@ -585,6 +605,7 @@ def validate_outputs(
     absent: list[str] | None = None,
     excused=(),
     empty=(),
+    parents: dict[str, dict] | None = None,
 ) -> dict:
     """Tier-1 report over named outputs.
 
@@ -616,6 +637,8 @@ def validate_outputs(
     reaches is among ``excused``, the optional outputs whose knob is off
     (``core.asset.excused_outputs``). ``empty`` are the absent ones that
     are declared and have no copies, which ``count`` still measures.
+    ``parents`` is the asset's root ``parents`` object (DESIGN 4.1):
+    the budgets count an output once for each placement.
     """
     per_checks: dict[str, list[dict]] = {}
     for name, value in values.items():
@@ -672,7 +695,9 @@ def validate_outputs(
     report["asserts"] = entries
     report["ok"] = report["ok"] and all(e["ok"] for e in entries)
     if budgets:
-        budget_entries = check_budgets(values, budgets)
+        budget_entries = check_budgets(
+            values, budgets, Tree(parents, values) if parents else None,
+        )
         report["budgets"] = budget_entries
         report["ok"] = report["ok"] and all(e["ok"] for e in budget_entries)
     if params:

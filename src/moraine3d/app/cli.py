@@ -266,7 +266,9 @@ def _cmd_eval(args) -> int:
         summary["recompute_mismatched"] = report["recompute"].get("mismatched_total", 0)
     # The session summary carries the same counts as stats (DESIGN 6);
     # under --output they cover the evaluated subgraph, flagged partial.
-    asset = asset_rollup({n: r["stats"] for n, r in results.items()}, len(sc.nodes))
+    asset = asset_rollup(
+        {n: r["stats"] for n, r in results.items()}, len(sc.nodes), sc.parents,
+    )
     _note_asset(
         opened, ev, partial=args.output is not None,
         outputs=len(results), nodes=len(sc.nodes),
@@ -301,6 +303,7 @@ def _workspace_rollup(projects: dict[str, dict], failed: list[str]) -> dict:
 
 
 def _stats_report(asset_path: Path) -> dict:
+    from ..core import placement
     from ..engine.stats import asset_rollup
 
     opened = _open(asset_path)
@@ -313,10 +316,19 @@ def _stats_report(asset_path: Path) -> dict:
         name: rec.stats for name, rec in ev.records().items()
         if name not in absent.get("absent", ())
     }
-    asset = asset_rollup(stats, len(sc.nodes))
+    asset = asset_rollup(stats, len(sc.nodes), sc.parents)
     sites = ev.output_sites()
+    # The placements of an output parents hold (DESIGN 6): the asset's
+    # counts take it once for each.
+    held = (
+        placement.held_paths(placement.Tree(sc.parents, stats).nodes())
+        if sc.parents else {}
+    )
     stats = {
-        name: {**sites.get(name, {}), **s}
+        name: {
+            **sites.get(name, {}), **s,
+            **({"placements": held[name]} if name in held else {}),
+        }
         for name, s in stats.items()
     }
     budget = (sc.budgets or {}).get("materials")
@@ -443,7 +455,9 @@ def _validate_report(
     if profile is not None:
         from ..engine.export import profile_checks
 
-        report = profile_checks(profile, values, report)
+        report = profile_checks(
+            profile, values, report, parents=opened.asset.parents,
+        )
     ok = report["ok"]
     # A report under offered values judges no revision of the files.
     _note_asset(opened, ev, partial=bool(given), **_validate_summary(report))

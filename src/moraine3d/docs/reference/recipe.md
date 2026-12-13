@@ -327,6 +327,27 @@ held under the same `if`. Parents, groups, and outputs share one
 namespace. The declaration belongs to the asset file. The IR writes
 every key of an entry, the numbers as the build resolved them.
 
+An export writes each parent as a node of its name, sitting at its
+pivot, with a node under it for each child, and each output's mesh
+once (see *export*). No parent is collapsed: one that holds one child
+and moves nothing is still a node. `parts` and `triangles` count an
+output once for each placement, and `stats` lists them under the
+output's `placements`, the output's own numbers staying those of the
+unplaced form.
+
+Where a parent is the export's only root node, an importer may make
+that node the imported object itself: the parent's `translate` and
+`rotate_deg` are then the object's own transform, which placing the
+object in a scene replaces, and its name gives way to the file's.
+`validate --profile gltf` and `export` say so in a
+`root_parent_placed` row under `warnings` when that parent is written
+with a transform. To keep the placement inside the asset, hold the
+parent under an outer one left at its defaults:
+`mo.parent("door_unit", ["door"])`. The row reads this build's
+values, so a door that is closed now and opens under a knob draws
+none until it opens: give a lone parent that will move its outer
+parent from the start.
+
 ### knobs (`mo.param`, the human-tweakable values)
 
 

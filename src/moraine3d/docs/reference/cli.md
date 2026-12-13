@@ -184,8 +184,10 @@ you took is a defect. Reposition it, use it as a cutter, or remove it.
 
 `moraine export [PROJECT] [--profile gltf] [-o DIR] [--bake-instances]
 [--recompute]` requires a green `validate` (waivers included) and
-writes one GLB per asset. Each named output is one root node (no
-parent asset node), in the order of the output names, and instancing
+writes one GLB per asset. Each named output is one mesh and one root
+node (the tool adds no node above them), in the order of the output
+names. An output parents hold is drawn by a node under each instead,
+and a parent is a node of its name (see *parents*). Instancing
 is kept via `EXT_mesh_gpu_instancing` as a *required* extension: an
 importer without it refuses the file (`--bake-instances` projects
 instanced outputs to plain meshes for those; the manifest records the
@@ -204,7 +206,8 @@ The report says what the export proved beside what it wrote:
 `validation`, the gate's counts as `validate --profile` states them
 (with the failing entries when red); `recompute` under the flag
 (`nodes`, `matched`, `unrecorded`); `glb` and `manifest`, the files;
-and `warnings`, the advisory rows. `PROJECT` may be the workspace
+`outputs`, each with the paths of its `placements` where parents hold
+it; and `warnings`, the advisory rows. `PROJECT` may be the workspace
 root: every project is exported, each gated by its own validation,
 and `workspace.recompute` sums the verdicts. So one `moraine export
 <workspace root> --recompute` is the sweep, the export, and the
@@ -215,8 +218,8 @@ Before an engine handoff, run `moraine validate --profile gltf` and
 read its report precisely: profile check failures gate the export,
 `level: "warn"` rows under `warnings` are advisory (missing UVs are
 fine on untextured materials). Verify the import with the unmodified GLB:
-hierarchy (one root node per named output), materials, emissive
-parts, orientation, scale, instances.
+hierarchy (one root node per named output or parent), materials,
+emissive parts, orientation, scale, instances.
 
 ### pins (CLI, the pointing channel)
 

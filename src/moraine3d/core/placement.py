@@ -7,12 +7,13 @@ parents has one placement under each, and a placement is named by its
 path: the parents above it, outermost first, then the output.
 
 Everything that reads the hierarchy reads it here, so a placement is
-one matrix whoever asks.
+one matrix whoever asks: the nodes an export writes (DESIGN 9.1) come
+from ``Tree.nodes``, and multiply back to it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -72,6 +73,75 @@ class Placement:
         for step in self.steps[len(frame):]:
             m = m @ step
         return m
+
+
+@dataclass(frozen=True, eq=False)
+class Node:
+    """One node of the hierarchy an export writes (DESIGN 9.1): a
+    parent, or one placement of an output (``output`` names it).
+    ``translation`` and ``rotation`` (3x3) are the node's own, in the
+    node above it."""
+
+    name: str
+    path: tuple[str, ...]
+    translation: np.ndarray
+    rotation: np.ndarray
+    output: str | None = None
+    children: tuple[Node, ...] = ()
+
+
+def held_paths(nodes: Iterable[Node]) -> dict[str, list[str]]:
+    """The placements under parents, as path texts by output, in the
+    order the nodes come in. An output no parent holds has the one
+    path of its name and no entry here."""
+    found: dict[str, list[str]] = {}
+    for node in walk(nodes):
+        if node.output is not None and len(node.path) > 1:
+            found.setdefault(node.output, []).append(path_text(node.path))
+    return found
+
+
+def walk(nodes: Iterable[Node]) -> Iterator[Node]:
+    """Every node, a node before the nodes it holds and those in their
+    order. Without recursion: the depth of a hierarchy is the
+    author's, and must not meet the interpreter's limit."""
+    stack = list(reversed(tuple(nodes)))
+    while stack:
+        node = stack.pop()
+        yield node
+        stack.extend(reversed(node.children))
+
+
+def nonfinite_parent(parents: Mapping[str, Mapping]) -> str | None:
+    """The outermost parent that puts what it holds nowhere finite, or
+    None: its matrix, composed with those of the parents above it, or
+    the translation its node is written with (DESIGN 9.1) overflows.
+    For a tree already checked to have no cycle."""
+    holder = {
+        child: name for name, entry in parents.items()
+        for child in entry["children"] if child in parents
+    }
+    depth: dict[str, int] = {}
+    for name in parents:
+        chain = [name]
+        while chain[-1] in holder and chain[-1] not in depth:
+            chain.append(holder[chain[-1]])
+        base = depth.get(chain[-1], 0)
+        for up, n in enumerate(reversed(chain)):
+            depth.setdefault(n, base + up)
+    composed: dict[str, np.ndarray] = {}
+    with np.errstate(over="ignore", invalid="ignore"):
+        for name in sorted(parents, key=lambda n: (depth[n], n)):
+            entry, above = parents[name], holder.get(name)
+            own = parent_matrix(entry)
+            composed[name] = own if above is None else composed[above] @ own
+            origin = np.zeros(3) if above is None else np.asarray(
+                parents[above]["pivot"], dtype=np.float64
+            )
+            written = np.asarray(entry["translate"], dtype=np.float64) - origin
+            if not (np.isfinite(composed[name]).all() and np.isfinite(written).all()):
+                return name
+    return None
 
 
 def _under(path: tuple[str, ...], frame: tuple[str, ...]) -> bool:
@@ -188,6 +258,8 @@ class Tree:
                     holder[child] = name
                 else:
                     held.add(child)
+        self._holder = holder
+        self._held = frozenset(held)
         matrices = {n: parent_matrix(e) for n, e in self.parents.items()}
 
         # Each parent's own path: its holders, outermost first, then
@@ -214,6 +286,9 @@ class Tree:
         self.placements: tuple[Placement, ...] = tuple(
             sorted(placements, key=lambda p: p.path)
         )
+        self._count: dict[str, int] = {}
+        for p in self.placements:
+            self._count[p.output] = self._count.get(p.output, 0) + 1
 
     # -- names ----------------------------------------------------
 
@@ -225,6 +300,61 @@ class Tree:
         """Whether a parent holds anything that is there to place."""
         frame = self._frames[parent]
         return any(_under(p.path, frame) for p in self.placements)
+
+    def count(self, output: str) -> int:
+        """How many placements an output has: one for an output no
+        parent holds, none for one that is absent."""
+        return self._count.get(output, 0)
+
+    def nodes(self) -> tuple[Node, ...]:
+        """The hierarchy as the nodes an export writes (DESIGN 9.1):
+        those at the root, each holding the nodes below it. A parent's
+        node carries its ``translate`` and
+        its rotation, and every node it holds starts from ``-pivot``:
+        an output's node carries that alone, a held parent's adds its
+        own ``translate``. The nodes down a path so multiply to the
+        placement's matrix. Each level is in the order of its names,
+        case folded. A parent with nothing to place has no node."""
+        present = frozenset(self.outputs)
+
+        def there(name: str) -> bool:
+            return self.present(name) if name in self.parents else name in present
+
+        def ordered(names: Iterable[str]) -> list[str]:
+            return sorted((n for n in names if there(n)), key=str.lower)
+
+        def pivot_above(name: str) -> np.ndarray:
+            above = self._holder.get(name)
+            if above is None:
+                return np.zeros(3)
+            return np.asarray(self.parents[above]["pivot"], dtype=np.float64)
+
+        # Innermost first, so a parent's node is made after the nodes
+        # it holds, without recursion: the depth is the author's.
+        made: dict[str, Node] = {}
+        for name in sorted(self.parents, key=lambda n: -len(self._frames[n])):
+            if not self.present(name):
+                continue
+            entry, path = self.parents[name], self._frames[name]
+            pivot = np.asarray(entry["pivot"], dtype=np.float64)
+            made[name] = Node(
+                name, path,
+                np.asarray(entry["translate"], dtype=np.float64) - pivot_above(name),
+                rotation(entry["rotate_deg"]),
+                None,
+                tuple(
+                    made[c] if c in self.parents
+                    else Node(c, path + (c,), 0.0 - pivot, np.eye(3), c)
+                    for c in ordered(entry["children"])
+                ),
+            )
+
+        roots = [n for n in self.parents if n not in self._holder]
+        roots += [o for o in self.outputs if o not in self._held]
+        return tuple(
+            made[n] if n in self.parents else Node(n, (n,), np.zeros(3), np.eye(3), n)
+            for n in ordered(roots)
+        )
 
     def frames(self) -> list[tuple[str, ...]]:
         """Every frame that holds a placement, innermost first, the

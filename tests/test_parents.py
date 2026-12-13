@@ -156,6 +156,10 @@ REFUSED = {
         "bad_parent", "'rotate_deg' must be [x, y, z]"),
     "a_scale": (
         'mo.parent("left", ["tire"], scale = 2)\n', "bad_declaration", "scale"),
+    "a_placement_that_overflows": (
+        'mo.parent("inner", ["tire"], translate = [1e308, 0, 0])\n'
+        'mo.parent("outer", ["inner"], translate = [1e308, 0, 0])\n',
+        "bad_parent", "parent 'inner' puts what it holds nowhere finite"),
 }
 
 
@@ -164,7 +168,8 @@ def test_a_parent_the_tree_cannot_hold_is_refused(tmp_path, case):
     """DESIGN 4.1: a parent holds one or more distinct children, each
     an output or another parent; a parent is held by one parent at
     most and never by itself; its name shares the namespace of outputs
-    and groups; and its placement is three vectors, with no scale.
+    and groups; its placement is three vectors, with no scale; and
+    every placement's matrix is finite.
     DESIGN 8.2: the refusal states what failed and the fix."""
     lines, code, said = REFUSED[case]
     e = refusal(tmp_path, PARTS + lines)
@@ -254,6 +259,15 @@ LOADED = {
     "a_component_that_is_no_number": (
         {"left": {"children": ["tire"], "translate": [0.0, "1", 0.0]}},
         "'translate' must be [x, y, z]"),
+    "a_placement_that_overflows": (
+        {"inner": {"children": ["tire"], "translate": [1e308, 0.0, 0.0]},
+         "outer": {"children": ["inner"], "translate": [1e308, 0.0, 0.0]}},
+        "parent 'inner' puts what it holds nowhere finite"),
+    "a_node_translation_that_overflows": (
+        {"inner": {"children": ["tire"], "translate": [-1e308, 0.0, 0.0]},
+         "outer": {"children": ["inner"], "pivot": [1e308, 0.0, 0.0],
+                   "translate": [1e308, 0.0, 0.0]}},
+        "parent 'inner' puts what it holds nowhere finite"),
 }
 
 
@@ -261,7 +275,8 @@ LOADED = {
 def test_an_ir_read_as_it_is_gets_the_same_checks(case):
     """DESIGN 4.1: the format rules of root `parents` hold for an IR
     however it was written, so reading one checks its tree as the
-    build does."""
+    build does, down to the finite matrix of every placement and the
+    finite translation of every node."""
     parents, said = LOADED[case]
     with pytest.raises(AssetError) as e:
         asset_mod.loads(_doc(parents))

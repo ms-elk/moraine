@@ -136,4 +136,5 @@ An id given twice is refused.
 report names it under `profile`. A `level: "warn"` check is advisory
 and is one `warnings` row per check and `fix`: the check's name under
 `warning`, as on every row of the list, and the `outputs` it failed
-on.
+on. `gltf` adds one row of its own, `root_parent_placed` (see
+*parents*).

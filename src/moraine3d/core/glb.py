@@ -22,6 +22,11 @@ Meshes without a material share the neutral default. Texture encoding
   R = 1); a missing map packs as white so the factor alone rules;
 - ``normal`` -> linear PNG (+Y up, the glTF-required OpenGL convention).
 
+Hierarchy: handed the nodes of an asset's parents
+(``placement.Tree.nodes``), the writer states them as they are - a
+node per parent, a node per placement of an output - and each output's
+mesh once, whichever nodes draw it (DESIGN 9.1).
+
 Tangents are deliberately not written: the glTF spec requires importers
 to generate MikkTSpace tangents when a normal-textured primitive has
 none, which is exactly the MikkTSpace convention of DESIGN 4.3 —
@@ -33,11 +38,13 @@ from __future__ import annotations
 
 import json
 import struct
+from collections.abc import Sequence
 
 import numpy as np
 
 from ..errors import MoraineError
 from .mesh import NEUTRAL_MATERIAL_NAME, Image, Instances, Material, Mesh, Value
+from .placement import Node
 from .png import encode_png, quantize8, srgb_encode
 
 # Writer version: bumped on any change to GLB generation. The cache
@@ -419,8 +426,32 @@ def _add_mesh(buf: _Buffer, mesh: Mesh, name: str, material_index: int) -> dict:
     }
 
 
-def build_glb(values: dict[str, Value], generator: str) -> tuple[bytes, dict]:
+def node_transform(node: Node) -> dict:
+    """The transform keys a hierarchy node is written with (DESIGN
+    9.1): ``translation`` where it moves, ``rotation`` (a unit
+    quaternion, xyzw) where it turns, and neither key for a node that
+    does neither. A node carries a transform of its own exactly where
+    this is not empty."""
+    keys: dict = {}
+    if np.any(node.translation != 0.0):
+        # ``+ 0.0`` writes a negative zero as zero.
+        keys["translation"] = [float(v) + 0.0 for v in node.translation]
+    if not np.array_equal(node.rotation, np.eye(3)):
+        quat = _quat_from_mat(node.rotation[None])[0]
+        keys["rotation"] = [float(v) + 0.0 for v in quat]
+    return keys
+
+
+def build_glb(
+    values: dict[str, Value], generator: str,
+    nodes: Sequence[Node] | None = None,
+) -> tuple[bytes, dict]:
     """Serialize named outputs to GLB bytes; also return export info.
+
+    ``nodes`` is the hierarchy to write (``placement.Tree.nodes`` over
+    the same outputs): each output's mesh is written once, in the
+    order of ``values``, and drawn by every node that places it.
+    Without it each output is one root node, in that order.
 
     ``Image`` values are not parts and cannot appear here — the caller
     (export profile validation / the viewer's results path) routes them
@@ -429,7 +460,9 @@ def build_glb(values: dict[str, Value], generator: str) -> tuple[bytes, dict]:
     buf = _Buffer()
     mats = _MaterialTable(buf)
     meshes: list[dict] = []
-    nodes: list[dict] = []
+    # What draws each output: its mesh, and its copies where it has
+    # them. Every node that places the output states this.
+    drawn: dict[str, dict] = {}
     info: dict[str, dict] = {}
     # Extensions the document relies on; instancing is the one a reader
     # cannot ignore (the copies would vanish), so it alone is required.
@@ -474,13 +507,35 @@ def build_glb(values: dict[str, Value], generator: str) -> tuple[bytes, dict]:
             meshes.append(_add_mesh(buf, value, name, mat_index))
             node = {"name": name, "mesh": len(meshes) - 1}
             info[name] = {}
-        nodes.append(node)
+        drawn[name] = node
+
+    if nodes is None:
+        written = list(drawn.values())
+        roots = list(range(len(written)))
+    else:
+        written = []
+        roots = []
+        # A node before the nodes it holds, each list in its order.
+        # Without recursion: the depth of a hierarchy is the author's.
+        stack: list[tuple[Node, list[int]]] = [(n, roots) for n in reversed(nodes)]
+        while stack:
+            node, listed = stack.pop()
+            body: dict = (
+                {"name": node.name} if node.output is None
+                else dict(drawn[node.output])
+            )
+            body.update(node_transform(node))
+            listed.append(len(written))
+            written.append(body)
+            if node.children:
+                body["children"] = []
+                stack.extend((c, body["children"]) for c in reversed(node.children))
 
     doc: dict = {
         "asset": {"version": "2.0", "generator": generator},
         "scene": 0,
-        "scenes": [{"nodes": list(range(len(nodes)))}],
-        "nodes": nodes,
+        "scenes": [{"nodes": roots}],
+        "nodes": written,
         "meshes": meshes,
         "materials": mats.materials,
         "accessors": buf.accessors,

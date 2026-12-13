@@ -881,11 +881,13 @@ discipline declared by the human who knows the target, not an engine
 hard limit.
 
 `triangles` counts the triangles this asset renders: every geometry
-output's triangles, an instanced output's prototype times its copies.
+output's triangles, an instanced output's prototype times its copies,
+and an output parents hold once for each placement (see *parents*).
 The failure `fix` names the outputs that carry the most.
 
 `parts` counts the parts this asset exports: every geometry output is
 one, an instanced output one whatever its copies, an image output
+none. An output parents hold is one for each placement, and a parent
 none. An absent output counts under no budget.
 
 Examples: `examples/kit_variants` (`materials`), `examples/shelf_pair` (all three).

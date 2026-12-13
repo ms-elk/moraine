@@ -40,6 +40,7 @@ def report(sc: Asset, ev) -> tuple[dict, dict]:
         absent=sorted({*(sc.absent or ()), *empty}),
         empty=empty,
         excused=asset_mod.excused_outputs(sc),
+        parents=sc.parents,
     )
     out = append_ref_asserts(out, ev.ref_asserts())
     mates = walks.mate_frames(ev)

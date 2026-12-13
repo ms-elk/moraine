@@ -1,9 +1,9 @@
 """glTF 2.0 export with per-target profiles (DESIGN 9).
 
-One asset exports to one GLB: each named output is one part — a glTF
-root node named after the output (Day-One Invariants 7, 8; v1 hierarchy
-is exactly the named-output level, every part's pivot is the asset
-origin, so part node transforms are identity). Instanced outputs keep
+One asset exports to one GLB: each named output is one mesh, drawn by
+a root node named after the output, or, where parents hold it, by one
+node under each (Day-One Invariants 7, 8; the hierarchy is the declared
+parents, DESIGN 9.1). Instanced outputs keep
 instancing via ``EXT_mesh_gpu_instancing`` (Invariant 6). The GLB writer
 itself lives in ``glb.py`` and is shared with the viewer.
 
@@ -33,9 +33,10 @@ from pathlib import Path
 from .. import dist_version, ops
 from ..core.atomic import ReplaceError, atomic_replace
 from ..core.paths import is_redirect
-from ..core.glb import build_glb, decompose_trs
+from ..core.glb import build_glb, decompose_trs, node_transform
 from ..core.mesh import Image, Instances, Value, proto_of
 from ..core.asset import Asset
+from ..core.placement import Tree, held_paths
 from ..errors import MoraineError
 from ..verify.validate import add_by_site, compact
 from . import validation
@@ -52,6 +53,7 @@ def profile_checks(
     values: dict[str, Value],
     report: dict,
     bake_instances: bool = False,
+    parents: dict | None = None,
 ) -> dict:
     """Append per-output profile checks to a tier-1 report (DESIGN 9.1).
 
@@ -60,7 +62,9 @@ def profile_checks(
     (skipped under ``bake_instances`` — the export projects instances to
     plain meshes, so TRS-representability is irrelevant), missing UVs on
     a *textured* output. Advisory (``level: "warn"``, does not gate):
-    missing UVs on untextured outputs. Material identity (name
+    missing UVs on untextured outputs, and, under the asset's
+    ``parents``, a lone root node that carries a placement
+    (``root_parent_placed``, a ``warnings`` row). Material identity (name
     uniqueness, the declared material budget) is profile-independent and
     lives in plain ``validate`` (validate_outputs, DESIGN 9.1).
     """
@@ -129,8 +133,43 @@ def profile_checks(
     # asserts are documented as gating and unwaivable, and export is
     # exactly the path that ships the asset.
     report["ok"] = report["ok"] and all(o["ok"] for o in report["outputs"].values())
+    lone = _lone_placed_root(parents, values)
+    if lone is not None:
+        report["warnings"] = report.get("warnings", []) + [lone]
     report["profile"] = profile
     return report
+
+
+def _lone_placed_root(parents: dict | None, values: dict[str, Value]) -> dict | None:
+    """The ``root_parent_placed`` row (DESIGN 9.1), or None: the export
+    has one root node, it is a parent, and it is written with a
+    transform of its own (``glb.node_transform``, the writer's test).
+    Advisory: what an importer makes of a lone root node is the
+    importer's."""
+    if not parents:
+        return None
+    roots = Tree(parents, [n for n, v in values.items() if not isinstance(v, Image)]).nodes()
+    if len(roots) != 1 or roots[0].output is not None:
+        return None
+    name = roots[0].name
+    if not node_transform(roots[0]):
+        return None
+    return {
+        "warning": "root_parent_placed",
+        "parent": name,
+        "note": (
+            f"parent '{name}' is the export's only root node and carries "
+            f"a placement of its own; an importer that makes a lone root "
+            f"node the imported object puts that placement on the "
+            f"object's own transform, where placing the object in a scene "
+            f"replaces it"
+        ),
+        "fix": (
+            f"to keep the placement inside the asset, hold the parent "
+            f"under an outer one left at its defaults: "
+            f'mo.parent("{name}_unit", ["{name}"])'
+        ),
+    }
 
 
 # -- manifest ----------------------------------------------------------------
@@ -277,7 +316,11 @@ def _write_pair(
             )
 
     generator = f"moraine {dist_version('moraine3d')}"
-    glb, info = build_glb(in_export_order(values), generator)
+    nodes = Tree(sc.parents, values).nodes() if sc.parents else None
+    glb, info = build_glb(in_export_order(values), generator, nodes)
+    for name, paths in held_paths(nodes or ()).items():
+        # The nodes that draw an output a parent holds (DESIGN 9.1).
+        info[name]["placements"] = paths
     for name, rec in records.items():
         if name not in values:
             continue  # absent (DESIGN 4.1): the gate left it out
@@ -358,7 +401,9 @@ def export_asset(
         if bake_instances else set()
     )
 
-    report = profile_checks(profile, values, report, bake_instances=bake_instances)
+    report = profile_checks(
+        profile, values, report, bake_instances=bake_instances, parents=sc.parents,
+    )
     gate = compact(add_by_site(report))
     # The determinism verdict is taken after the gate has run and before
     # anything is written, so it covers every node this export
