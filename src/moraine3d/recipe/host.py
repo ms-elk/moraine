@@ -137,6 +137,7 @@ class Session:
         # Each group with whether the requirements file declared it: the
         # file whose top level is running, as for an assert (DESIGN 5.2).
         self.groups: list[tuple[str, object, str, bool, str | None]] = []
+        self.parents: list[tuple[object, dict, str]] = []
         self.waivers: list[tuple[object, object, str]] = []
         self.asset_waivers: list[tuple[object, str]] = []
         self.budgets: list[tuple[str, object, str]] = []
@@ -732,6 +733,54 @@ class Session:
             self._role(found) == REQUIREMENTS, outside,
         ))
 
+    def _declare_parent(self, found, args, kw):
+        """Outputs and other parents held under one name and placed
+        (DESIGN 4.8). The hierarchy is the asset's, so the asset file
+        declares it."""
+        at = sites.where(found)
+        self._refuse_in_requirements(
+            found, "parent",
+            "the part hierarchy is the asset's to declare",
+        )
+        given = self._arguments(
+            "parent", ("name", "children"), args, kw, at,
+            optional=tuple(asset_mod.PARENT_VECTORS),
+        )
+        children = given["children"]
+        if isinstance(children, (list, tuple)):
+            node = next((c for c in children if isinstance(c, Handle)), None)
+            if node is not None:
+                raise self.fail(
+                    "bad_declaration",
+                    f"mo.parent holds its children by name, and got the "
+                    f"node '{node.id}'; declare it with mo.output(\"<name>\", "
+                    f"<node>) and write that name",
+                    at,
+                )
+        entry = {"children": self._plain(children, "mo.parent 'children'", at)}
+        # A parent that only moves its children states where their
+        # origin goes; one that turns them states the point it turns
+        # about, which stays where it is unless 'translate' moves it.
+        pivot = given.get("pivot", [0, 0, 0])
+        placed = {
+            "pivot": pivot,
+            "translate": given.get("translate", pivot),
+            "rotate_deg": given.get("rotate_deg", [0, 0, 0]),
+        }
+        for key, value in placed.items():
+            try:
+                entry[key] = numbers.typed(
+                    self._plain(value, f"mo.parent '{key}'", at), numbers.FLOAT,
+                )
+            except OverflowError:
+                raise self.fail(
+                    "bad_parent",
+                    f"mo.parent '{key}' must be 3 finite numbers: an "
+                    f"integer written is beyond what a float holds",
+                    at,
+                ) from None
+        self.parents.append((given["name"], entry, at))
+
     def _declare_waive(self, found, args, kw):
         at = sites.where(found)
         self._refuse_in_requirements(
@@ -1091,12 +1140,14 @@ class Session:
         # absent (DESIGN 4.1): the entries that reach it fail in the
         # report (DESIGN 5.2), where the asset file's own fail the build.
         group_names = {g[0] for g in self.groups if isinstance(g[0], str)}
+        parent_names = {p[0] for p in self.parents if isinstance(p[0], str)}
         absent: set[str] = set()
 
         def undeclared(names) -> list[str]:
             return sorted(
                 n for n in names
-                if isinstance(n, str) and n not in outputs and n not in group_names
+                if isinstance(n, str) and n not in outputs
+                and n not in group_names and n not in parent_names
             )
 
         def takable(name: str) -> bool:
@@ -1118,12 +1169,32 @@ class Session:
                 lost = frozenset(m for m in undeclared(members) if takable(m))
             self._checked(
                 at, asset_mod.check_group, name, members, outputs, folded, lost,
+                parent_names,
             )
             absent.update(lost)
             groups[name] = members
             declared_at[name] = at
             if not human:
                 by_asset[name] = (str(at), outside)
+        parents: dict[str, dict] = {}
+        for name, entry, at in self.parents:
+            if isinstance(name, str) and name in parents:
+                raise self.fail(
+                    "bad_parent",
+                    f"parent '{name}' is declared twice; the first is at "
+                    f"{declared_at[name]}",
+                    at,
+                )
+            self._checked(
+                at, asset_mod.check_parent, name, entry, outputs, groups, folded,
+            )
+            parents[name] = entry
+            declared_at[name] = at
+        if parents:
+            try:
+                asset_mod.check_parent_tree(parents, outputs, groups)
+            except MoraineError as e:
+                raise self._from(e, declared_at[e.detail["parent"]]) from None
         checks: dict[str, dict] = {}
         for output, check, at in self.waivers:
             if not isinstance(output, str) or not isinstance(check, str):
@@ -1179,7 +1250,7 @@ class Session:
                             at, output=member,
                         )
                     optional[member] = knob
-                    if member not in outputs:
+                    if member not in outputs and member not in parents:
                         absent.add(member)
         for entry in self.asserts:
             at = sites.Where(entry["site"], entry.get("via", ()))
@@ -1206,6 +1277,7 @@ class Session:
                 self._checked(
                     at, asset_mod.check_assert, f"assert at {at}", entry,
                     taken if entry["owner"] == "human" else declared, groups, seen,
+                    parents,
                 )
             except BuildError as e:
                 # A threshold a knob resolved is refused by the kind's
@@ -1223,6 +1295,8 @@ class Session:
         doc["outputs"] = outputs
         if groups:
             doc["groups"] = groups
+        if parents:
+            doc["parents"] = parents
         if absent:
             doc["absent"] = sorted(absent)
         if optional:

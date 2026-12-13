@@ -18,6 +18,7 @@ from . import dialect
 DECLARATIONS = {
     "output": "outputs",
     "group": "groups",
+    "parent": "parents",
     "param": "params",
     "budget": "budgets",
     "optional": "optional",

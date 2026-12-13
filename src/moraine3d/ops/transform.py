@@ -22,6 +22,7 @@ import numpy as np
 
 from ..core import numbers
 from ..core.mesh import Instances, Mesh
+from ..core.placement import rotation
 from ..errors import OpError
 from . import common
 
@@ -40,18 +41,13 @@ PLACEMENT = "affine"  # `matrix(params)` below
 
 def matrix(params: dict, op: str = "transform") -> np.ndarray:
     t = common.vec3(op, params, "translate", [0.0, 0.0, 0.0])
-    r = np.deg2rad(common.vec3(op, params, "rotate_deg", [0.0, 0.0, 0.0]))
+    r = common.vec3(op, params, "rotate_deg", [0.0, 0.0, 0.0])
     s = common.vec3(op, params, "scale", [1.0, 1.0, 1.0], scalar_ok=True)
     if np.any(s == 0):
         raise OpError("bad_param", f"{op} 'scale' components must be non-zero", param="scale")
 
-    cx, cy, cz = np.cos(r)
-    sx, sy, sz = np.sin(r)
-    rx = np.array([[1, 0, 0], [0, cx, -sx], [0, sx, cx]])
-    ry = np.array([[cy, 0, sy], [0, 1, 0], [-sy, 0, cy]])
-    rz = np.array([[cz, -sz, 0], [sz, cz, 0], [0, 0, 1]])
     m = np.eye(4)
-    m[:3, :3] = rz @ ry @ rx @ np.diag(s)
+    m[:3, :3] = rotation(r) @ np.diag(s)
     m[:3, 3] = t
     return m
 

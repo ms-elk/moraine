@@ -663,6 +663,7 @@ def test_no_builtin_returns_an_evaluated_value():
     returned = {
         "output": session.declare("output", asset, "part", handle),
         "group": session.declare("group", asset, "pair", ["part", "other"]),
+        "parent": session.declare("parent", asset, "held", ["part"], pivot=[0, 1, 0]),
         "waive": session.declare("waive", asset, "part", "not_sunk"),
         "waive_asset": session.declare("waive_asset", asset, "grounded"),
         "vendored": session.declare("vendored", asset, "kit/part.star", "0" * 24),

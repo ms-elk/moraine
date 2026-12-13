@@ -39,8 +39,8 @@ shown under *recipe*, and it passes `validate`:
 ```
 
 Root keys in canonical order `build_version, nodes, params, outputs,
-groups, absent, optional, checks, asset_checks, asserts, budgets,
-provenance`, an
+groups, parents, absent, optional, checks, asset_checks, asserts,
+budgets, provenance`, an
 absent section omitted. Every node line is `{"id", "op", "inputs",
 "params", "site", "via"}` in that order. Zero-input ops omit
 `"inputs"`, while `"params"` is always present. `site` is the recipe
@@ -59,8 +59,10 @@ per line. Those are the lists (`nodes`, `params`, `asserts`, and
 `absent`, optional: the names a requirements file takes that no
 output declares, see *Asset assertions*) and the objects `outputs`,
 `groups` (optional: a piece built from several outputs, named once
-for the asserts, see *groups*), `optional` (optional: output name ->
-the knob that excuses its absence, see *requirements*), and `checks`
+for the asserts, see *groups*), `parents` (optional: parent name ->
+its children and where it places them, see *parents*), `optional`
+(optional: the name of an output or a parent -> the knob that
+excuses its absence, see *requirements*), and `checks`
 (output name -> waivers, `false` the only value).
 `asset_checks` (see *checks*) and `budgets` (see *budgets*) are
 inline. An op's input order and param names are its own section's

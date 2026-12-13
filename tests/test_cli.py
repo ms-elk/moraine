@@ -354,7 +354,8 @@ def test_docs_command_lists_and_slices(capsys):
                             "examples.md"]
     assert "box" in by_doc["ops.md"] and "place" in by_doc["assertions.md"]
     assert by_doc["recipe.md"] == ["recipe", "builtins", "ids", "load",
-                                   "requirements", "knobs", "refusals"]
+                                   "requirements", "parents", "knobs",
+                                   "refusals"]
 
     # A file name from the index lists that file's sections.
     assert main(["docs", "recipe.md"]) == 0

@@ -61,6 +61,7 @@ call:
 | node `{"id": "crate", "op": "place", "inputs": ["slab_top", "crate_box"], "params": {"anchor": "top"}}` | `mo.place(base = slab_top, part = crate_box, id = "crate", anchor = "top")` |
 | `"outputs": {"crate": "crate"}` | `mo.output("crate", crate)` |
 | `"groups": {"shelf": ["frame", "posts"]}` | `mo.group("shelf", ["frame", "posts"])` |
+| `"parents": {"door": {"children": ["panel", "handle"], "pivot": [0.4, 0.0, 0.0], "translate": [0.4, 0.0, 0.0], "rotate_deg": [0.0, 30.0, 0.0]}}` | `mo.parent("door", ["panel", "handle"], pivot = [0.4, 0, 0], rotate_deg = [0, 30, 0])` (see *parents*) |
 | assert `{"id": "rests", "kind": "contact", "outputs": ["slab", "crate"], "every": ["crate"], "owner": ...}` | `mo.assert_contact(id = "rests", outputs = ["slab", "crate"], every = ["crate"])`, in the file of its owner |
 | `"checks": {"slab": {"not_sunk": false}}` | `mo.waive("slab", "not_sunk")` |
 | `"asset_checks": {"grounded": false}` | `mo.waive_asset("grounded")` |
@@ -101,7 +102,8 @@ arguments.
   output = "<output>", id = ...)`. `overrides = {...}` and
   `material_rename = {...}` are keywords (contract: *asset_ref*).
 - **Declarations.** `mo.output(name, node)`, `mo.group(name,
-  [outputs])`, `mo.param(id, default, ...)`, `mo.waive(output,
+  [outputs])`, `mo.parent(name, [children], ...)`,
+  `mo.param(id, default, ...)`, `mo.waive(output,
   check)`, `mo.waive_asset(check)`, `mo.vendored(source, hash)`, and
   in a requirements file `mo.budget(materials = N, triangles = N, parts = N)`,
   `mo.optional(outputs, knob)`, `mo.param_value(id, scale = ..., offset = ...)`, and `mo.group` for a group its asserts name
@@ -285,8 +287,9 @@ follows, whose value it need not equal: the scale and the offset
 are read in this file, from the entry's `site`.
 
 A part the human made optional is declared so, once:
-`mo.optional(["lamp_base", "lantern"], "lamp")` names the outputs, or
-groups, that may be absent while the knob `lamp` is off (a boolean
+`mo.optional(["lamp_base", "lantern"], "lamp")` names the outputs,
+groups, or parents that may be absent while the knob `lamp` is off
+(a boolean
 knob that is false, a number knob that is 0). A requirement over one
 that is absent then judges nothing and is green with
 `unchecked: {"optional": [...]}`, counted in the report. Absent
@@ -296,7 +299,36 @@ that names the part: write it only where the request made the part
 optional, never to clear a failing entry. An asset file takes none
 (`optional_outside_requirements`) and branches with `if`.
 
+### parents (`mo.parent`, outputs placed under a name)
+
+```python
+mo.output("tire", tire)   # built once, around the origin
+mo.output("rim", rim)
+mo.parent("wheel_fl", ["tire", "rim"], translate = [0.8, 0.3, 1.2])
+mo.parent("wheel_fr", ["tire", "rim"], translate = [-0.8, 0.3, 1.2])
+mo.parent("door", ["panel", "handle"], pivot = [0.4, 0, 0], rotate_deg = [0, open_deg, 0])
+```
+
+`mo.parent(name, children, pivot = ..., translate = ...,
+rotate_deg = ...)` holds outputs and other parents under one name
+and places them: the point `pivot` of what it holds lands on
+`translate`, turned about it by `rotate_deg` (degrees, about X, then
+Y, then Z, as `transform` turns). `pivot` defaults to the origin and
+`translate` to `pivot`, so a part built around the origin needs
+`translate` alone, and a part that turns in place `pivot` and
+`rotate_deg`. There is no scale.
+
+An output is built once and may be a child of several parents, each
+a **placement** of it, named by its path (`wheel_fl/tire`). The
+output's own value stays its unplaced form. A parent is the child of
+one parent at most. A child is named by string, as an assert names
+an output, and is declared in this asset: a child under an `if` is
+held under the same `if`. Parents, groups, and outputs share one
+namespace. The declaration belongs to the asset file. The IR writes
+every key of an entry, the numbers as the build resolved them.
+
 ### knobs (`mo.param`, the human-tweakable values)
+
 
 `mo.param(id, default, min = ..., max = ..., step = ..., label = ...)`
 declares one knob and returns its value, for the recipe to compute
@@ -376,5 +408,7 @@ the spelling to write instead. What Python habit meets most often:
 | `mo.param_value(...) + 0.1`, `< 2` | `param_value_arithmetic` | `scale` / `offset` in the call for a factor and a constant term; any other derived quantity as a constant of the requirements file |
 | `mo.param_value` in an asset, or anywhere but a threshold | `param_value_outside_requirements`, `param_value_misplaced` | in an asset, the value `mo.param` returned |
 | `if mo.param_value(...):`, `== 2`, a handle no assert takes | `param_value_unused` | requirements that hold at every value of the knob, `mo.optional` for a part the human made optional, the handle as the threshold that moves |
+| a parent of no child, of one child twice, or of a name the asset does not declare; a parent held by two parents, or by itself | `bad_parent` | one or more distinct children; a second placement of the same parts is a second parent of the outputs |
+| `mo.parent` in a requirements file | `requirements_builtin` | the asset file |
 | `mo.optional` in an asset file | `optional_outside_requirements` | `if` around the part, and the declaration in the requirements file where the human made the part optional |
 | a `load` the three rules exclude | `load_refused` | see *load* |

@@ -370,9 +370,9 @@ take just the project directory (§4.2).
   over it, and a human debugging a build reads it. The same
   rule covers every root container that grows per output. The lists
   (`nodes`, `params`, `absent`, `asserts`) and the
-  `outputs`/`groups`/`optional`/`checks` objects serialize one entry
-  per line, because an entry-per-output key must review, diff, and
-  merge entry-wise. Fixed-keyset root
+  `outputs`/`groups`/`parents`/`optional`/`checks` objects serialize
+  one entry per line, because an entry-per-output key must review,
+  diff, and merge entry-wise. Fixed-keyset root
   objects (`budgets`, `provenance`, `asset_checks` — it grows per
   check kind, never per output) stay inline.
 - **`"build_version"`** at document root, the version of the build
@@ -493,8 +493,28 @@ take just the project directory (§4.2).
   two or more distinct outputs, declared or absent, never another
   group. An output may belong to several groups. Absent when the
   asset declares none. Evaluation, export, and the cache ignore the key.
-- **Optional root `"optional"`:** the outputs the human made
-  optional, each with the knob that excuses it, `"optional":
+- **Optional root `"parents"`:** the part hierarchy — one object
+  after `groups`, `"parents": {"wheel_fl": {"children": ["tire",
+  "rim"], "pivot": [0.0, 0.0, 0.0], "translate": [0.8, 0.3, 1.2],
+  "rotate_deg": [0.0, 0.0, 0.0]}}`, one parent per line, every key
+  written. A parent holds one or more distinct children, each an
+  output or another parent, and places them by `T(translate) ·
+  R(rotate_deg) · T(−pivot)`: the point `pivot` of what it holds
+  lands on `translate`, turned about it by the rotation `transform`
+  applies. It carries no scale. An output is built once and may be
+  held by several parents, each holding one **placement** of it. A
+  parent is held by one parent at most and never by itself, at any
+  depth. A placement is named by its **path**, the parents above it
+  outermost first and then the output (`car/wheel_fl/tire`), and an
+  output no parent holds has the path of its name. A placement's
+  matrix in a frame is the product of the parents below that frame,
+  outermost first. Parents share the namespace of outputs and
+  groups. A parent skips a child that is absent, and is absent
+  itself when every child is. Absent when the asset declares none.
+  Evaluation and the cache ignore the key: an output's value is its
+  unplaced form.
+- **Optional root `"optional"`:** the outputs and parents the human
+  made optional, each with the knob that excuses it, `"optional":
   {"lamp_base": "lamp"}`, declared by `mo.optional` (§5.2).
   Evaluation, export, and the cache ignore the key.
 - **Root `"asserts"`:** declarative constraints as asset content,
@@ -1456,7 +1476,9 @@ vocabulary and the IR's are one:
   holds what the IR holds, so a value that is not a finite number is
   refused.
 - *Declarations, one per IR root key:* `mo.output(name, node)`,
-  `mo.group(name, [outputs])`, `mo.param(id, default)` with `min`,
+  `mo.group(name, [outputs])`, `mo.parent(name, [children])` with
+  `pivot`, `translate`, and `rotate_deg` as keywords (§4.1),
+  `mo.param(id, default)` with `min`,
   `max`, `label`, and `step` as keywords, `mo.budget(...)` and
   `mo.optional(outputs, knob)` (in a requirements file only,
   §5.2), `mo.waive(output, check)` and `mo.waive_asset(check)` for
@@ -1464,7 +1486,14 @@ vocabulary and the IR's are one:
   `mo.param` returns the knob's resolved value. Values resolve in
   this order: the recipe's default, the root's accepted value in
   `params.json` (§4.6, §7.2), then a consumer's override (§4.6). Later
-  values take precedence.
+  values take precedence. `mo.parent` is declared in an asset file
+  only, as the outputs it holds are. `pivot` defaults to the origin,
+  `rotate_deg` to no turn, and `translate` to `pivot`, so a parent
+  that only turns what it holds leaves the pivot where it is. The
+  vectors are numbers the recipe computed, a knob's value among
+  them, and the IR holds them resolved. A child nothing declares
+  fails the build, so a parent holds a conditional output under the
+  output's own condition.
 - *Asserts:* `mo.assert_<kind>(...)`, one function per registered
   kind, never a generic call taking the kind as data. Every argument
   is a keyword, outputs and groups named by string, with the IR's
@@ -1978,9 +2007,9 @@ below adds only its measurement and judgment:
   kind is.
 - **Optional outputs.** A part the human made optional is declared
   so once, in the requirements file: `mo.optional(["lamp_base",
-  "lantern"], "lamp")` names the outputs, or groups, that may be
-  absent while the knob is off. The knob is a boolean or a number,
-  off while it is false or 0, as the recipe's `if` reads it. An
+  "lantern"], "lamp")` names the outputs, groups, or parents that
+  may be absent while the knob is off. The knob is a boolean or a
+  number, off while it is false or 0, as the recipe's `if` reads it. An
   entry whose absent outputs are all optional under a knob that is
   off judges nothing and cedes nothing. Its `ok` is true, since
   `ok` is what `validate` gates on and the entry gates nothing, and

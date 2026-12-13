@@ -26,6 +26,7 @@ _INPUT_NAMES = "abcdefgh"
 DECLARATIONS = {
     "output": "mo.output(name, node)",
     "group": "mo.group(name, outputs)",
+    "parent": "mo.parent(name, children, pivot = ..., translate = ..., rotate_deg = ...)",
     "param": "mo.param(id, default, min = ..., max = ..., label = ..., step = ...)",
     "budget": "mo.budget(materials = int, triangles = int, parts = int)",
     "optional": "mo.optional(outputs, knob)",

@@ -37,8 +37,9 @@ OUTPUT_NAME_RE = re.compile(rf"^{PORTABLE_NAME_FRAGMENT}$")
 
 # Fixed key orders for canonical serialization (DESIGN 4.1).
 ROOT_KEY_ORDER = (
-    "build_version", "nodes", "params", "outputs", "groups", "absent",
-    "optional", "checks", "asset_checks", "asserts", "budgets", "provenance",
+    "build_version", "nodes", "params", "outputs", "groups", "parents",
+    "absent", "optional", "checks", "asset_checks", "asserts", "budgets",
+    "provenance",
 )
 NODE_KEY_ORDER = ("id", "op", "inputs", "params", "site", "via")
 # Accepted key sets derive from the serialization orders (the one
@@ -104,6 +105,13 @@ KNOWN_BUDGETS = frozenset(BUDGET_ORDER)
 # the recipe's own ``if`` reads as on or off.
 OPTIONAL_KNOB_KINDS = ("boolean", "number")
 
+# A parent's entry (DESIGN 4.1), every key written: the names it holds,
+# then the placement ``T(translate) . R(rotate_deg) . T(-pivot)``.
+PARENT_KEY_ORDER = ("children", "pivot", "translate", "rotate_deg")
+PARENT_VECTORS = {
+    "pivot": "meters", "translate": "meters", "rotate_deg": "degrees",
+}
+
 
 @dataclass
 class Node:
@@ -131,12 +139,16 @@ class Asset:
     # Output groups (DESIGN 4.1): group name -> member output names; a
     # name an assert takes wherever it takes an output (DESIGN 5.2).
     groups: dict[str, list[str]] | None = None
+    # Parents (DESIGN 4.1): parent name -> its entry (PARENT_KEY_ORDER),
+    # the outputs and parents it holds and where it places them.
+    # Ignored by evaluation: an output's value is its unplaced form.
+    parents: dict[str, dict] | None = None
     # Absent outputs (DESIGN 4.1): the names a requirements file takes
     # that no output declares, sorted. Ignored by evaluation; an assert
     # that names one fails as its own entry (DESIGN 5.2).
     absent: list[str] | None = None
-    # Optional outputs (DESIGN 4.1): output name -> the id of the knob
-    # that excuses its absence while off. Ignored by evaluation; an
+    # Optional outputs (DESIGN 4.1): the name of an output or a parent
+    # -> the id of the knob that excuses its absence while off. Ignored by evaluation; an
     # assert over one that is absent then judges nothing (DESIGN 5.2).
     optional: dict[str, str] | None = None
     # Set by load(): absolute file path; None for in-memory assets (loads()).
@@ -337,6 +349,7 @@ def check_output(name, ref, nodes, folded: dict[str, str]) -> None:
 
 def check_group(
     gname, members, raw_outputs, folded: dict[str, str], absent=(),
+    parents=(),
 ) -> None:
     """One ``groups`` entry (DESIGN 4.1): a piece built from several
     outputs named once, so an assert can take the piece where it takes
@@ -368,6 +381,12 @@ def check_group(
             f"(a group of one is that output; write its name)",
         )
     for m in members:
+        if m in parents:
+            raise AssetError(
+                "bad_group",
+                f"group '{gname}' names the parent '{m}'; a group holds "
+                f"outputs - list the outputs the parent holds",
+            )
         if m not in raw_outputs and m not in absent:
             raise AssetError(
                 "bad_group",
@@ -375,6 +394,130 @@ def check_group(
                 f"outputs: {sorted(raw_outputs)} (groups hold outputs, "
                 f"never other groups)",
             )
+
+
+def _vector(value) -> bool:
+    return (
+        isinstance(value, list) and len(value) == 3
+        and all(numbers.is_finite(c) for c in value)
+    )
+
+
+def check_parent(pname, entry, raw_outputs, groups, folded: dict[str, str]) -> None:
+    """One ``parents`` entry by itself (DESIGN 4.1): its name, in the
+    namespace outputs and groups share, and the entry's own shape.
+    What its children are is the tree's to check (``check_parent_tree``)."""
+    if not isinstance(pname, str) or not OUTPUT_NAME_RE.fullmatch(pname):
+        raise AssetError(
+            "bad_parent",
+            f"parent name '{pname}' must match {PORTABLE_NAME_FRAGMENT} "
+            f"(the same rule as output names)",
+        )
+    other = folded.setdefault(pname.lower(), pname)
+    if other != pname or pname in raw_outputs or pname in groups:
+        kind = (
+            "output" if other in raw_outputs
+            else "group" if other in groups else "parent"
+        )
+        raise AssetError(
+            "bad_parent",
+            f"parent '{pname}' collides with {kind} '{other}': parents, "
+            f"groups, and outputs share one namespace (case-folded); "
+            f"rename the parent",
+            parent=pname,
+        )
+    if not isinstance(entry, dict) or set(entry) != set(PARENT_KEY_ORDER):
+        raise AssetError(
+            "bad_parent",
+            f"parent '{pname}' must be an object of exactly "
+            f"{list(PARENT_KEY_ORDER)} - rebuild the recipe rather than "
+            f"edit the IR",
+            parent=pname,
+        )
+    children = entry["children"]
+    if (
+        not isinstance(children, list) or not children
+        or not all(isinstance(c, str) for c in children)
+    ):
+        raise AssetError(
+            "bad_parent",
+            f"parent '{pname}' must hold 1 or more children, each the "
+            f"name of an output or of another parent (a parent of "
+            f"nothing places nothing; remove it)",
+            parent=pname,
+        )
+    twice = sorted({c for c in children if children.count(c) > 1})
+    if twice:
+        raise AssetError(
+            "bad_parent",
+            f"parent '{pname}' holds '{twice[0]}' twice; a parent places "
+            f"a child once - a second placement of one output is a second "
+            f"parent holding it",
+            parent=pname,
+        )
+    for key, unit in PARENT_VECTORS.items():
+        if not _vector(entry[key]):
+            raise AssetError(
+                "bad_parent",
+                f"parent '{pname}' '{key}' must be [x, y, z], 3 finite "
+                f"numbers ({unit})",
+                parent=pname,
+            )
+
+
+def check_parent_tree(parents: dict, raw_outputs, groups) -> None:
+    """The ``parents`` entries together (DESIGN 4.1): every child is an
+    output or another parent; a parent is held by one parent at most;
+    and no parent holds itself, at any depth. An output may be held by
+    several parents, each holding one placement of it."""
+    held_by: dict[str, str] = {}
+    for pname, entry in parents.items():
+        for child in entry["children"]:
+            if child in groups:
+                raise AssetError(
+                    "bad_parent",
+                    f"parent '{pname}' holds the group '{child}'; a parent "
+                    f"holds outputs and parents - list the group's "
+                    f"members: {groups[child]}",
+                    parent=pname,
+                )
+            if child in parents:
+                if child in held_by:
+                    raise AssetError(
+                        "bad_parent",
+                        f"parent '{child}' is held by both "
+                        f"'{held_by[child]}' and '{pname}'; a parent has "
+                        f"one parent at most (an output may be held by "
+                        f"several, each placing it once)",
+                        parent=pname,
+                    )
+                held_by[child] = pname
+            elif child not in raw_outputs:
+                raise AssetError(
+                    "bad_parent",
+                    f"parent '{pname}' holds unknown child '{child}'; a "
+                    f"child is an output or another parent - outputs: "
+                    f"{sorted(raw_outputs)}; parents: {sorted(parents)}. "
+                    f"A child declared under an 'if' is held under the "
+                    f"same condition",
+                    parent=pname,
+                )
+    # One holder each, so a cycle is a chain of holders that returns.
+    for pname in parents:
+        chain = [pname]
+        while chain[-1] in held_by:
+            chain.append(held_by[chain[-1]])
+            if chain[-1] == pname:
+                cycle = list(reversed(chain))
+                raise AssetError(
+                    "bad_parent",
+                    f"parents hold each other in a cycle: "
+                    f"{' -> '.join(cycle)}; a parent never holds itself, "
+                    f"at any depth",
+                    parent=pname, cycle=cycle,
+                )
+            if len(chain) > len(parents):  # pragma: no cover - a cycle not through pname
+                break
 
 
 def takable_names(raw_outputs, absent) -> frozenset[str]:
@@ -385,9 +528,10 @@ def takable_names(raw_outputs, absent) -> frozenset[str]:
 
 
 def check_optional(optional, takable, params) -> None:
-    """Root ``optional`` (DESIGN 4.1): each output the human made
-    optional with the knob that excuses it, a declared boolean or
-    number knob. The name is an output's, declared or absent."""
+    """Root ``optional`` (DESIGN 4.1): each output or parent the human
+    made optional with the knob that excuses it, a declared boolean or
+    number knob. ``takable`` holds the names it may be: an output's or
+    a parent's, declared, or an absent one."""
     knobs = {
         d.get("id"): d.get("value")
         for d in (params if isinstance(params, list) else []) if isinstance(d, dict)
@@ -404,7 +548,7 @@ def check_optional(optional, takable, params) -> None:
             raise AssetError(
                 "bad_optional",
                 f"root 'optional' names '{name}', which is neither an "
-                f"output nor one of the 'absent' names",
+                f"output, a parent, nor one of the 'absent' names",
             )
         if not isinstance(knob, str) or knob not in knobs:
             raise AssetError(
@@ -434,10 +578,10 @@ def excused_outputs(sc: "Asset") -> frozenset[str]:
     )
 
 
-def check_absent(absent, raw_outputs, groups) -> None:
+def check_absent(absent, raw_outputs, groups, parents=()) -> None:
     """Root ``absent`` (DESIGN 4.1): the names a requirements file takes
-    that no output declares, sorted, each of an output's form and none
-    of them an output or a group."""
+    that nothing declares, sorted, each of an output's form and none
+    of them an output, a group, or a parent."""
     if (
         not isinstance(absent, list) or not absent
         or not all(isinstance(n, str) and OUTPUT_NAME_RE.fullmatch(n) for n in absent)
@@ -450,7 +594,7 @@ def check_absent(absent, raw_outputs, groups) -> None:
             "the recipe rather than edit the IR",
         )
     for name in absent:
-        if name in raw_outputs or name in groups:
+        if name in raw_outputs or name in groups or name in parents:
             raise AssetError(
                 "bad_absent",
                 f"root 'absent' names '{name}', which the asset declares; "
@@ -526,7 +670,10 @@ def check_budget(key, val) -> None:
         )
 
 
-def check_assert(label: str, a, raw_outputs, group_names: dict, seen_ids: set[str]) -> None:
+def check_assert(
+    label: str, a, raw_outputs, group_names: dict, seen_ids: set[str],
+    parents: Mapping[str, dict] | None = None,
+) -> None:
     """One ``asserts`` entry; ``label`` names it before its id is
     known (``asserts[3]``) and ``seen_ids`` collects the ids seen."""
     if not isinstance(a, dict):
@@ -587,6 +734,19 @@ def check_assert(label: str, a, raw_outputs, group_names: dict, seen_ids: set[st
         if key not in mod.KEYS:
             raise AssetError(
                 "bad_assert", f"assert '{aid}': {vocab.key_refusal(kind, key)}"
+            )
+    if parents:
+        try:
+            named = vocab.output_names(a)
+        except (KeyError, IndexError, TypeError):
+            named = set()  # the entry's shape is the kind's to refuse
+        held = sorted(n for n in (named if isinstance(named, set) else ()) if n in parents)
+        if held:
+            raise AssetError(
+                "bad_assert_outputs",
+                f"assert '{aid}' names the parent '{held[0]}' (root "
+                f"'parents'); an assert takes an output or a group - "
+                f"name what the parent holds: {parents[held[0]]['children']}",
             )
     mod.validate_entry(aid, a, raw_outputs, group_names)
     if a.get("owner") not in vocab.OWNERS:
@@ -873,13 +1033,25 @@ def loads(text: str) -> Asset:
                 f"root 'groups' must be a non-empty object naming output "
                 f"groups like {example} (omit the key when there are none)",
             )
+    parents = doc.get("parents")
+    if parents is not None and (not isinstance(parents, dict) or not parents):
+        raise AssetError(
+            "bad_parent",
+            "root 'parents' must be a non-empty object of parents, each "
+            "with its children and its placement (omit the key when "
+            "there are none)",
+        )
     absent = doc.get("absent")
     if absent is not None:
-        check_absent(absent, raw_outputs, groups or {})
+        check_absent(absent, raw_outputs, groups or {}, parents or {})
+    gone = frozenset(absent or ())
     if groups is not None:
-        gone = frozenset(absent or ())
         for gname, members in groups.items():
-            check_group(gname, members, raw_outputs, folded, gone)
+            check_group(gname, members, raw_outputs, folded, gone, parents or {})
+    if parents is not None:
+        for pname, entry in parents.items():
+            check_parent(pname, entry, raw_outputs, groups or {}, folded)
+        check_parent_tree(parents, raw_outputs, groups or {})
     takable = takable_names(raw_outputs, absent or ())
 
     provenance = doc.get("provenance")
@@ -924,7 +1096,7 @@ def loads(text: str) -> Asset:
             human = isinstance(a, dict) and a.get("owner") == "human"
             check_assert(
                 f"asserts[{i}]", a, takable if human else declared,
-                groups or {}, seen_assert_ids,
+                groups or {}, seen_assert_ids, parents,
             )
 
     params = doc.get("params")
@@ -939,13 +1111,17 @@ def loads(text: str) -> Asset:
     # After the knobs, which an optional output names.
     optional = doc.get("optional")
     if optional is not None:
-        check_optional(optional, takable, params)
+        check_optional(optional, takable.union(parents or ()), params)
 
     return Asset(
         build_version=build_version,
         nodes=nodes,
         outputs=dict(raw_outputs),
         groups={g: list(m) for g, m in groups.items()} if groups is not None else None,
+        parents=(
+            {p: {k: list(e[k]) for k in PARENT_KEY_ORDER} for p, e in parents.items()}
+            if parents is not None else None
+        ),
         absent=list(absent) if absent is not None else None,
         optional=dict(optional) if optional is not None else None,
         checks=checks,
@@ -1101,10 +1277,11 @@ def _inline(key: str, obj) -> str:
 
 
 def _object_block(key: str, obj: dict) -> str:
-    """A root object whose entries grow per output (outputs, groups, checks)
-    serialized one entry per line, like the root lists: the fold keys
-    on whether entries accumulate, not on JSON container type — a
-    growing key must review, diff, and merge entry-wise. Objects with
+    """A root object whose entries grow per output (outputs, groups,
+    parents, checks) serialized one entry per line, like the root
+    lists: the fold keys on whether entries accumulate, not on JSON
+    container type — a growing key must review, diff, and merge
+    entry-wise. Objects with
     a fixed small keyset (budgets, provenance) stay inline. An empty
     object keeps "{" and "}" on adjacent lines (the frozen byte
     format)."""
@@ -1194,6 +1371,11 @@ def _dumps(asset: Asset) -> str:
     sections.append(_object_block("outputs", asset.outputs))
     if asset.groups is not None:
         sections.append(_object_block("groups", asset.groups))
+    if asset.parents is not None:
+        sections.append(_object_block("parents", {
+            p: {k: e[k] for k in PARENT_KEY_ORDER}
+            for p, e in asset.parents.items()
+        }))
     if asset.absent is not None:
         sections.append(_list_block(
             "absent", [json.dumps(n, allow_nan=False) for n in asset.absent],
