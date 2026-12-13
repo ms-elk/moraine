@@ -15,7 +15,7 @@ import trimesh
 
 from ..core import asserts as vocab
 from ..core.asset import BUDGET_ORDER, KNOWN_BUDGETS
-from ..core.placement import Tree
+from ..core.placement import Tree, path_text
 from ..core.mesh import (
     DEGEN_HEIGHT_TOL,
     NEUTRAL_MATERIAL_NAME,
@@ -25,7 +25,7 @@ from ..core.mesh import (
     degenerate_tri_count,
     proto_of,
 )
-from . import bounds, solids
+from . import bounds, placing, solids
 from .asserts import HONESTY_KEYS, check_asserts, warnings as assert_warnings
 from .asserts.common import unchecked_instanced
 
@@ -67,9 +67,43 @@ def _min_y(value: Value) -> float:
     return float(lo[1])
 
 
-def _check_not_sunk(value: Value, output: str, policy: dict | None) -> dict:
+# One form of an output the ground and enclosure checks read: its
+# label (a placement's path, or the output's name where no parent
+# holds it), the value where its parents put it in the asset's root
+# frame, and the matrix that put it there (None: the value itself).
+_Form = tuple[str, Value, "np.ndarray | None"]
+
+
+def _placed_forms(values: dict[str, Value], tree: Tree | None) -> dict[str, list[_Form]]:
+    """The forms of each geometry output a parent holds (DESIGN 4.1),
+    one for each placement: the checks that count copies count
+    placements. An output no parent holds has no entry, and is read as
+    it is."""
+    found: dict[str, list[_Form]] = {}
+    if tree is None:
+        return found
+    with np.errstate(all="ignore"):  # a non-finite output is `finite`'s to report
+        for p in tree.placements:
+            value = values[p.output]
+            if len(p.path) > 1 and not isinstance(value, Image):
+                matrix = p.matrix()
+                found.setdefault(p.output, []).append(
+                    (path_text(p.path), placing.placed(value, matrix), matrix)
+                )
+    return found
+
+
+def _forms(values: dict[str, Value], forms: dict[str, list[_Form]], name: str) -> list[_Form]:
+    return forms.get(name) or [(name, values[name], None)]
+
+
+def _check_not_sunk(
+    value: Value, output: str, policy: dict | None, placed: list[_Form] | None = None,
+) -> dict:
     """Below-ground check (DESIGN 4.1): the output's true minimum y no
-    lower than GROUND_TOL below the ground plane, or waived.
+    lower than GROUND_TOL below the ground plane, or waived. An output
+    parents hold is read where each places it (``placed``), and the
+    lowest placement is the one named.
 
     The sinking direction of the ground split: sinking is an output
     property — the report names the culprit and the fix is one upward
@@ -79,6 +113,19 @@ def _check_not_sunk(value: Value, output: str, policy: dict | None) -> dict:
     """
     if policy is not None and policy.get("not_sunk") is False:
         return {"check": "not_sunk", "ok": True, "waived": True}
+    if placed:
+        min_y, lowest = min((_min_y(form), label) for label, form, _ in placed)
+        if min_y < -GROUND_TOL:
+            return _check(
+                "not_sunk", False,
+                f"placement '{lowest}' sinks {-min_y:.6g} m below the ground "
+                f"plane (min y = {min_y:.6g}); raise the parent that places "
+                f"it, or the output, by {-min_y:.6g} in y, or waive with "
+                f'mo.waive("{output}", "not_sunk") if it '
+                f"intentionally extends below ground",
+                min_y=round(min_y, 6), placement=lowest,
+            )
+        return _check("not_sunk", True)
     min_y = _min_y(value)
     if min_y < -GROUND_TOL:
         return _check(
@@ -96,9 +143,11 @@ def _check_asset_grounded(
     values: dict[str, Value],
     per_checks: dict[str, list[dict]],
     asset_checks: dict | None,
+    forms: dict[str, list[_Form]] | None = None,
 ) -> dict | None:
     """Asset-level ground contact (DESIGN 4.1 asset_checks): the true
-    minimum y across all geometry outputs reaches the ground plane —
+    minimum y across all geometry outputs, each where its parents
+    place it (``forms``), reaches the ground plane —
     within GROUND_TOL of 0, from above or below.
 
     The floating direction of the ground split: red means the whole
@@ -109,8 +158,9 @@ def _check_asset_grounded(
     a parts-bin sub-asset). None = no geometry outputs to measure.
     """
     eligible = [
-        v for name, v in values.items()
+        form for name, v in values.items()
         if not isinstance(v, Image) and _finite_ok(per_checks[name])
+        for _, form, _ in _forms(values, forms or {}, name)
     ]
     if not eligible:
         return None
@@ -130,7 +180,22 @@ def _check_asset_grounded(
     return _check("grounded", True)
 
 
-def validate_value(value: Value) -> list[dict]:
+def _extent(value: Value) -> tuple[np.ndarray, np.ndarray]:
+    """The box ``scale_sane`` reads a geometry value by: an instanced
+    one's conservative bounds, a mesh's own vertices."""
+    if isinstance(value, Instances):
+        return value.bounds()
+    v = value.vertices.astype(np.float64)
+    return v.min(axis=0), v.max(axis=0)
+
+
+def validate_value(value: Value, placed: list[_Form] | None = None) -> list[dict]:
+    """The checks of one output's own value (DESIGN 4.1). The shape
+    checks read the value as it is, once however often it is placed.
+    ``placed`` holds the forms of an output parents hold: ``scale_sane``
+    reads the box over all of them, and ``finite`` fails for a
+    placement whose vertices or copies land beyond what a float32
+    holds."""
     checks: list[dict] = []
     if isinstance(value, Image):
         # Texture buffers: geometry checks do not apply; finiteness does.
@@ -177,6 +242,21 @@ def validate_value(value: Value) -> list[dict]:
     )
     if bad:
         return checks  # everything downstream would be noise
+    if placed:
+        far = sorted(
+            label for label, form, _ in placed
+            if not all(np.abs(b).max() <= placing.FLOAT32_MAX for b in _extent(form))
+        )
+        if far:
+            checks[-1] = _check(
+                "finite", False,
+                f"placement(s) {far} land beyond what a float32 holds, and an "
+                f"export writes positions in one: the parents carry the "
+                f"output's own vertices or copies past it; bring those "
+                f"nearer the origin",
+                placements=far,
+            )
+            return checks
 
     degen = degenerate_tri_count(v, f)
     checks.append(
@@ -199,7 +279,11 @@ def validate_value(value: Value) -> list[dict]:
         )
     )
 
-    if isinstance(value, Instances):
+    if placed:
+        boxes = [_extent(form) for _, form, _ in placed]
+        lo = np.minimum.reduce([b[0] for b in boxes])
+        hi = np.maximum.reduce([b[1] for b in boxes])
+    elif isinstance(value, Instances):
         lo, hi = value.bounds()
     else:
         lo, hi = v.min(axis=0), v.max(axis=0)
@@ -474,6 +558,7 @@ def _append_enclosure_checks(
     checks_policy: dict[str, dict] | None,
     proto_manifold=None,
     copy_bounds=None,
+    forms: dict[str, list[_Form]] | None = None,
 ) -> None:
     """Full-enclosure detection: the ``not_enclosed`` check.
 
@@ -499,15 +584,25 @@ def _append_enclosure_checks(
     a green entry names the output under ``unchecked.instanced_copies``
     (the asserts convention — the report says what it did not
     quantify, never a silent gap; per-copy enclosure is not tested).
+
+    Placements count as copies do (``forms``, DESIGN 4.1): an output
+    parents hold is read where each places it, each placement of a
+    container is a container, and the output fails only when every
+    placement is enclosed. Where some are, the green entry names them
+    under ``unchecked.placements``.
     """
     # Exact-vertex AABBs for the cheap prefilter; manifolds built lazily —
     # most validates never run a single CSG intersection.
-    boxes: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    forms = forms or {}
+    spots: dict[str, list[_Form]] = {}
+    boxes: dict[str, list[tuple[np.ndarray, np.ndarray]]] = {}
     for name, v in values.items():
         if isinstance(v, Image) or not _finite_ok(per_checks[name]):
             continue
-        boxes[name] = bounds.world_bounds(v)
+        spots[name] = _forms(values, forms, name)
+        boxes[name] = [bounds.world_bounds(form) for _, form, _ in spots[name]]
     manifolds: dict[str, object | None] = {}
+    placed_solids: dict[str, object] = {}
 
     def manifold_of(name: str):
         # Prefer the caller's shared memo (validate_outputs shares one
@@ -520,15 +615,25 @@ def _append_enclosure_checks(
             manifolds[name] = solids.to_manifold(mesh.vertices, mesh.faces)
         return manifolds[name]
 
-    def enclosed_by(name: str, cname: str) -> bool:
-        container = manifold_of(cname)
+    def solid_at(name: str, spot: _Form):
+        """A single-mesh output's solid where one placement puts it."""
+        base = manifold_of(name)
+        label, _, matrix = spot
+        if matrix is None or isinstance(base, solids.NoSolid):
+            return base
+        if label not in placed_solids:
+            placed_solids[label] = placing.placed_solid(base, matrix)
+        return placed_solids[label]
+
+    def enclosed_by(name: str, spot: _Form, cname: str, cspot: _Form) -> bool:
+        container = solid_at(cname, cspot)
         if isinstance(container, solids.NoSolid):
             return False
         inner = manifold_of(name)
         if isinstance(inner, solids.NoSolid):
             return False
-        value = values[name]
-        if isinstance(value, Instances):
+        form = spot[1]
+        if isinstance(form, Instances):
             vol_container = solids.manifold_volume(container)
             return all(
                 _encloses(
@@ -536,57 +641,80 @@ def _append_enclosure_checks(
                     inner.transform(np.ascontiguousarray(t[:3, :4])),
                     vol_container,
                 )
-                for t in value.transforms
+                for t in form.transforms
             )
-        return _encloses(container, inner)
+        return _encloses(container, solid_at(name, spot))
 
-    containers = {
-        cname: box for cname, box in boxes.items()
+    containers = [
+        (cname, cspot, box)
+        for cname in boxes
         if not isinstance(values[cname], Instances) and _opaque(values[cname].material)
-    }
+        for cspot, box in zip(spots[cname], boxes[cname])
+    ]
     for name in boxes:
         policy = (checks_policy or {}).get(name)
         if policy is not None and policy.get("not_enclosed") is False:
             per_checks[name].append({"check": "not_enclosed", "ok": True, "waived": True})
             continue
-        lo, hi = boxes[name]
-        failed = False
-        for cname, (clo, chi) in containers.items():
-            if cname == name:
-                continue
-            if not (np.all(lo >= clo) and np.all(hi <= chi)):
-                continue
-            if enclosed_by(name, cname):
+        inside: list[tuple[str, str]] = []  # (placement, the container around it)
+        for spot, (lo, hi) in zip(spots[name], boxes[name]):
+            for cname, cspot, (clo, chi) in containers:
+                if cname == name:
+                    continue
+                if not (np.all(lo >= clo) and np.all(hi <= chi)):
+                    continue
+                if enclosed_by(name, spot, cname, cspot):
+                    inside.append((spot[0], cspot[0]))
+                    break
+        waive = f'mo.waive("{name}", "not_enclosed") if intentional'
+        if len(inside) == len(spots[name]):
+            if len(inside) == 1:
                 per_checks[name].append(
                     _check(
                         "not_enclosed", False,
-                        f"completely enclosed in opaque output '{cname}' - "
+                        f"completely enclosed in opaque output '{inside[0][1]}' - "
                         f"contributes no visible pixels; reposition it, use it "
-                        f"as a boolean cutter, or waive with "
-                        f'mo.waive("{name}", "not_enclosed") '
-                        f"if intentional",
-                        container=cname,
+                        f"as a boolean cutter, or waive with {waive}",
+                        container=inside[0][1],
                     )
                 )
-                failed = True
-                break
-        if failed or not isinstance(values[name], Instances):
+            else:
+                listed = ", ".join(f"'{p}' in '{c}'" for p, c in inside)
+                per_checks[name].append(
+                    _check(
+                        "not_enclosed", False,
+                        f"every placement is completely enclosed in an opaque "
+                        f"output ({listed}) - contributes no visible pixels; "
+                        f"reposition it, use it as a boolean cutter, or waive "
+                        f"with {waive}",
+                        placements=[list(row) for row in inside],
+                    )
+                )
             continue
-        # The union verdict says nothing about one copy sitting inside a
-        # container on its own: name the output as unquantified when a
-        # copy's exact box lies inside some container's box.
-        if not containers:
-            continue
-        klo, khi = (
-            copy_bounds(name) if copy_bounds is not None
-            else bounds.copy_world_bounds(values[name])
-        )
-        for clo, chi in containers.values():
-            if bool(np.any(np.all(klo >= clo, axis=1) & np.all(khi <= chi, axis=1))):
-                entry = _check("not_enclosed", True)
-                unchecked_instanced(entry, "instanced_copies", [name])
-                per_checks[name].append(entry)
-                break
+        entry: dict | None = None
+        if inside:
+            # Some placement shows: the output passes, and the report
+            # names the placements that do not.
+            entry = _check("not_enclosed", True)
+            entry["unchecked"] = {"placements": [p for p, _ in inside]}
+        if isinstance(values[name], Instances) and containers:
+            # The union verdict says nothing about one copy sitting inside a
+            # container on its own: name the output as unquantified when a
+            # copy's exact box lies inside some container's box.
+            for label, form, matrix in spots[name]:
+                klo, khi = (
+                    copy_bounds(name) if copy_bounds is not None and matrix is None
+                    else bounds.copy_world_bounds(form)
+                )
+                if any(
+                    bool(np.any(np.all(klo >= clo, axis=1) & np.all(khi <= chi, axis=1)))
+                    for cname, _, (clo, chi) in containers if cname != name
+                ):
+                    entry = entry or _check("not_enclosed", True)
+                    unchecked_instanced(entry, "instanced_copies", [name])
+                    break
+        if entry is not None:
+            per_checks[name].append(entry)
 
 
 def validate_outputs(
@@ -638,17 +766,23 @@ def validate_outputs(
     (``core.asset.excused_outputs``). ``empty`` are the absent ones that
     are declared and have no copies, which ``count`` still measures.
     ``parents`` is the asset's root ``parents`` object (DESIGN 4.1):
-    the budgets count an output once for each placement.
+    the budgets count an output once for each placement, the checks
+    that count copies read it where each placement puts it, and an
+    assert's names resolve over the placements (``check_asserts``).
     """
+    tree = Tree(parents, values) if parents else None
+    forms = _placed_forms(values, tree)
     per_checks: dict[str, list[dict]] = {}
     for name, value in values.items():
-        checks = validate_value(value)
+        checks = validate_value(value, forms.get(name))
         # Skip the ground checks on images (no geometry) and on
         # non-finite geometry: NaN bounds compare False against every
         # threshold and would silently pass the check.
         if not isinstance(value, Image) and _finite_ok(checks):
             checks.append(
-                _check_not_sunk(value, name, (checks_policy or {}).get(name))
+                _check_not_sunk(
+                    value, name, (checks_policy or {}).get(name), forms.get(name),
+                )
             )
         per_checks[name] = checks
     # One prototype-solid build and one per-copy bounds pass per output,
@@ -668,7 +802,9 @@ def validate_outputs(
             copy_boxes[name] = bounds.copy_world_bounds(values[name])
         return copy_boxes[name]
 
-    _append_enclosure_checks(values, per_checks, checks_policy, proto_manifold, copy_bounds)
+    _append_enclosure_checks(
+        values, per_checks, checks_policy, proto_manifold, copy_bounds, forms,
+    )
     _append_material_name_checks(values, per_checks, origins)
     out: dict[str, dict] = {}
     all_ok = True
@@ -682,7 +818,7 @@ def validate_outputs(
     report: dict = {"ok": all_ok, "outputs": out}
     if absent:
         report["absent"] = sorted(absent)
-    asset_entry = _check_asset_grounded(values, per_checks, asset_checks)
+    asset_entry = _check_asset_grounded(values, per_checks, asset_checks, forms)
     if asset_entry is not None:
         report["asset_checks"] = [asset_entry]
         report["ok"] = report["ok"] and asset_entry["ok"]
@@ -690,14 +826,12 @@ def validate_outputs(
     entries = check_asserts(
         values, guarded, proto_manifold, ref_embeds=ref_embeds, groups=groups,
         copy_bounds=copy_bounds, absent=absent or (), excused=excused,
-        empty=empty,
+        empty=empty, parents=parents,
     )
     report["asserts"] = entries
     report["ok"] = report["ok"] and all(e["ok"] for e in entries)
     if budgets:
-        budget_entries = check_budgets(
-            values, budgets, Tree(parents, values) if parents else None,
-        )
+        budget_entries = check_budgets(values, budgets, tree)
         report["budgets"] = budget_entries
         report["ok"] = report["ok"] and all(e["ok"] for e in budget_entries)
     if params:
@@ -747,6 +881,7 @@ def append_ref_asserts(report: dict, bundles: list[dict]) -> dict:
             b["values"], guarded, ref_embeds=b.get("ref_embeds"),
             groups=b.get("groups"), absent=b.get("absent") or (),
             excused=b.get("excused") or (), empty=b.get("empty") or (),
+            parents=b.get("parents"),
         )
         stamp = {"asset": b["asset"]}
         if "overrides" in b:

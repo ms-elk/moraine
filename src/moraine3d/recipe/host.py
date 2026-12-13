@@ -1263,9 +1263,10 @@ class Session:
                 raise self.fail(
                     "unknown_output",
                     f"assert '{entry['id']}' names '{missing[0]}', which no "
-                    f"mo.output or mo.group declares; declared outputs: "
-                    f"{sorted(outputs)}"
-                    + (f"; groups: {sorted(groups)}" if groups else ""),
+                    f"mo.output, mo.group, or mo.parent declares; declared "
+                    f"outputs: {sorted(outputs)}"
+                    + (f"; groups: {sorted(groups)}" if groups else "")
+                    + (f"; parents: {sorted(parents)}" if parents else ""),
                     at, assertion=entry["id"], output=missing[0],
                 )
         seen: set[str] = set()

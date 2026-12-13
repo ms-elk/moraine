@@ -19,11 +19,15 @@ Each kind module exposes:
   keyed by that key, where the generic owner list would not name the
   right fix (embedded's band in place of ``tol``, clearance's ``self``
   in place of ``every``).
-- ``validate_entry(aid, a, raw_outputs, groups)``: the parse-time
-  shape of one entry (raises AssetError); ``raw_outputs`` are the
-  asset's declared output names, ``groups`` its root output groups.
-  Evaluation facts (tag presence, copy indices) are judged at validate
-  time, never here.
+- ``validate_entry(aid, a, raw_outputs, groups, parents)``: the
+  parse-time shape of one entry (raises AssetError); ``raw_outputs``
+  are the asset's declared output names, ``groups`` its root output
+  groups, ``parents`` its root parents. Evaluation facts (tag
+  presence, copy indices) are judged at validate time, never here.
+- ``pair_names(a)`` (optional): the two names an entry relates, or
+  None for a form of the kind that has one subject. A kind without it
+  relates nothing. The two names resolve over the asset's placements
+  pair by pair (DESIGN 5.2).
 - ``TOL_UNIT`` (required when ``"tol"`` is in KEYS): what the key
   measures, for the number's error message.
 - ``AUTHORABLE`` (optional, default True): False for a kind the report
@@ -198,15 +202,36 @@ def output_names(a: dict) -> set[str] | str:
     return "all" if outs == "all" else {common.side_name(o) for o in outs}
 
 
-def absent_names(a: dict, groups: dict, absent) -> list[str]:
+def pair_names(a: dict) -> list[str] | None:
+    """The two names an entry relates (DESIGN 5.2), or None where it
+    has one subject: the kind's ``pair_names``."""
+    hook = getattr(KINDS.get(a.get("kind")), "pair_names", None)
+    return hook(a) if hook is not None else None
+
+
+def pair_plain(a: dict) -> tuple[bool, bool]:
+    """Whether each of the two names is one a parent's can stand in
+    for: the kind's ``pair_plain``, and both where it has none."""
+    hook = getattr(KINDS.get(a.get("kind")), "pair_plain", None)
+    return hook(a) if hook is not None else (True, True)
+
+
+def absent_names(a: dict, groups: dict, absent, vacant=None) -> list[str]:
     """The absent outputs an entry reaches (DESIGN 5.2), sorted: a name
     it takes, or a member of a group it takes. A group is absent with
     any one member, so its entry never judges the members left.
-    ``absent`` is a set, made once per asset by the caller."""
+    ``absent`` is a set, made once per asset by the caller. ``vacant``
+    holds each parent that has nothing to place with the outputs it
+    holds, all of them absent: an entry that takes such a parent
+    reaches those."""
     names = output_names(a)
-    if names == "all" or not absent:
+    if names == "all" or not (absent or vacant):
         return []
-    return sorted({
-        member for name in names for member in groups.get(name, [name])
-        if member in absent
-    })
+    found: set[str] = set()
+    for name in names:
+        for member in groups.get(name, [name]):
+            if member in absent:
+                found.add(member)
+            elif vacant and member in vacant:
+                found.update(vacant[member])
+    return sorted(found)

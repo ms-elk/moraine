@@ -451,7 +451,20 @@ take just the project directory (§4.2).
   enclosed, and is never a container (per-copy enclosure has no
   single answer). A green entry names the output under
   `unchecked.instanced_copies` whenever some copy's box lies inside a
-  container's box. The ground checks split by direction: sinking is
+  container's box. `not_sunk`, `not_enclosed`, `grounded`, and
+  `scale_sane` read an output parents hold (`parents`, below) where
+  each places it, so a part built around the origin and lifted by
+  its parent needs no waiver. `not_sunk` names the lowest placement
+  that sinks. An output fails `not_enclosed` only when every
+  placement is enclosed, each placement of a container is a
+  container, and a green entry names the placements that are
+  enclosed under `unchecked.placements`. The checks of the shape
+  (`finite`, `no_degenerate_tris`, `watertight`) read the unplaced
+  form once, and an output keeps one entry and one waiver however
+  often it is placed. `finite` fails as well for a placement whose
+  vertices or copies land beyond what a float32 holds, named by its
+  path: a parent within its reach can still turn an output's far
+  copies past it. The ground checks split by direction: sinking is
   an output property (the report names the culprit; the fix is one
   upward translate), resting on the ground an asset property
   (`asset_checks`, below). A per-output two-sided ground check was
@@ -490,7 +503,8 @@ take just the project directory (§4.2).
   from several outputs, taken by an assert wherever it takes an
   output name (§5.2). Groups and outputs share one namespace
   (collisions refused, case-folded like output names). A group holds
-  two or more distinct outputs, declared or absent, never another
+  two or more distinct members, each an output, declared or absent,
+  or a parent (below), never another
   group. An output may belong to several groups. Absent when the
   asset declares none. Evaluation, export, and the cache ignore the key.
 - **Optional root `"parents"`:** the part hierarchy — one object
@@ -508,13 +522,20 @@ take just the project directory (§4.2).
   outermost first and then the output (`car/wheel_fl/tire`), and an
   output no parent holds has the path of its name. A placement's
   matrix in a frame is the product of the parents below that frame,
-  outermost first. Every placement's matrix is finite, and so is the
-  translation each parent's node is written with (§9.1): finite
-  numbers can compose to one that is not. Parents share the
+  outermost first. A parent reaches at most 1e6 m from the asset's
+  origin: its `pivot` and `translate` as declared, and its
+  `translate` and the origin of what it holds as the parents above
+  place them. The distance is the straight one, so a parent above
+  that only turns changes nothing, and a composed position is held
+  to the limit within the rounding of those turns. Within the reach
+  a float64 holds where a parent puts what it holds to 1e-9 m and
+  better, three orders under the storage-noise floor (§5.2), so no
+  measure corrects for distance. Parents share the
   namespace of outputs and
   groups. A parent skips a child that is absent, and is absent
   itself when every child is. Absent when the asset declares none.
-  The export writes the hierarchy as nodes (§9.1). Evaluation and the
+  The export writes the hierarchy as nodes (§9.1), and verification
+  reads the placements (`checks` above, §5.2). Evaluation and the
   cache ignore the key: an output's value is its unplaced form.
 - **Optional root `"optional"`:** the outputs and parents the human
   made optional, each with the knob that excuses it, `"optional":
@@ -1961,6 +1982,8 @@ below adds only its measurement and judgment:
 - Root `"asserts"` (§4.1) is checked deterministically at eval time
   and reported through `validate` — gating, never waivable. An
   unevaluatable entry (an image, empty or non-finite geometry, a
+  placement that lies, its copies with it, beyond what a float32
+  holds, a
   face without a frame) fails with the reason. Sub-asset
   asserts gate every consuming root's validate, per override
   identity (§4.6).
@@ -1992,21 +2015,76 @@ below adds only its measurement and judgment:
   an authored number and takes no floor.
 - **Names resolve to pieces.** A root `groups` name (§4.1) resolves,
   wherever an entry takes an output name, to the union of its members
-  — per kind, the last column of the quantifier table. A kind that
+  — per kind, the last column of the quantifier table. A root
+  `parents` name stands wherever the table lets a group's stand
+  (below). A kind that
   names one output's own copies or faces refuses a group with the
-  members listed. The two names a relating kind takes must stand for
-  disjoint sets of outputs (an output on both sides would be measured
-  against itself: distance 0 whatever the geometry does), relations
+  members listed, and a parent with its children. The two names a
+  relating kind takes must stand for
+  disjoint sets of placements (a placement on both sides would be
+  measured against itself: distance 0 whatever the geometry does), relations
   between a group's members stay entries over output names, and the
-  entry echoes the resolution under `members`. Rejected: a `group`
+  entry echoes the resolution under `members`, a parent's as the
+  paths of its placements. Rejected: a `group`
   key inside the entry (it serves the one-vs-rest form but not a pair
   of pieces); grouping by reference source (partners dropped with no
   line in the file).
+- **Names resolve over placements.** What a name reads of an output
+  parents hold (§4.1) follows the form of the entry.
+
+  *One subject.* An output's name is its unplaced form. A parent's
+  name is what it holds, placed, the parent's own matrix included,
+  in the frame that holds the parent. Several parents are read in
+  the innermost frame that holds them all, a placement two of them
+  both hold once. A group of a parent's children thus reads them
+  unplaced, where the parent's name reads them placed.
+
+  *Two names.* The entry is judged over the **corresponding pairs**
+  of its two names' placements. Frames are taken innermost first, the
+  asset's root last and like any other. A side is whole in a frame
+  when each name it stands for has exactly one placement there not
+  yet paired, and a placement two names of a side both stand for (a
+  group that names a parent beside an output it holds) is in the side
+  once. Two whole sides pair, and what is paired is never
+  paired again further out. A side with nothing there, or not yet
+  whole, waits for an outer frame. Both sides there with two or more
+  placements of one name is **ambiguous**: an entry of an asset file
+  fails the build and one of a requirements file fails in the
+  report, each naming the placements. A parent's name in the
+  output's place says which is meant (`wheel_fr` and `body`, where
+  `tire` and `body` name four). A side that reads one output's faces
+  or copies takes no parent's name, and says which by where the two
+  are held: under one parent, they pair inside it. A placement no
+  frame found a partner for, a spare tire where each wheel pairs its
+  own with its rim, is named under `unchecked.unpaired`. A pair made
+  further out of what inner frames left over is the entry's like any
+  other: an entry has no spelling for a path, so no other entry
+  could name it.
+
+  Each pair is measured in the frame that paired it, so the axis of
+  an `offset` is that frame's. Pairs whose relative positions are the
+  same are measured once, and the entry passes when every measure
+  does. Two are the same when the declared matrices, multiplied from
+  the pairing frame down, are equal exactly.
+
+  *One against the rest.* `clearance`'s `others` counts its partners
+  by placement and reads them in the root frame. A door a parent
+  holds open is measured open against the wall, and another parent's
+  placement of an output the subject also holds is one of the rest.
+
+  An entry that read a held placement carries `frame`, the path of
+  the frame it measured in (empty at the root), and a two-name entry
+  `judged`, the pairs it covers by path, the measured one first.
+  Measures that differ ride `measures`, a row each with its frame,
+  its pairs, and its numbers. An entry of an asset without parents
+  carries none of these keys.
 - **Absent outputs.** An entry that names an absent output (§4.1)
   fails with the name: a requirement about a part is not met by the
   asset losing the part. A group is absent with any one member and
   never narrows to the rest, since its members are the entry's reach
-  (ownership, below). `count` over an output alone measures one that
+  (ownership, below). An entry that names an absent parent (§4.1)
+  reaches each output it holds. `count`
+  over an output alone measures one that
   is declared and has no copies, as 0, optional or not. Over a face
   set it has nothing to read there, and is judged as every other
   kind is.
@@ -2019,7 +2097,9 @@ below adds only its measurement and judgment:
   off judges nothing and cedes nothing. Its `ok` is true, since
   `ok` is what `validate` gates on and the entry gates nothing, and
   its `unchecked` names what was not there to measure (the honesty
-  roster, below). An optional output that is present is judged
+  roster, below). An optional parent excuses the outputs an entry
+  reaches through it, and none that the entry reaches by their own
+  name or through another parent. An optional output that is present is judged
   whatever its knob holds. Declaring a part optional weakens every
   requirement that names it, so the declaration is written only
   where the human's request made the part optional, and an asset
@@ -2048,7 +2128,8 @@ below adds only its measurement and judgment:
   with `max`,
   `instanced_self_pairs` for a clearance without `self`,
   `embed_depth` for an `embedded` `self` without bounds, `optional`
-  for an entry over an optional output its knob switched off),
+  for an entry over an optional output its knob switched off,
+  `unpaired` for a placement a two-name entry found no partner for),
   `ceded`
   (pairs handed to a declared embed), `stronger` (a stronger `mated`
   mode that also holds). The report's `warnings` carry
@@ -2073,7 +2154,8 @@ below adds only its measurement and judgment:
 **The kinds.**
 
 - *The built-in overlap guard* (report kind `no_overlap`, never
-  authored): every validate checks every geometry-output pair and
+  authored): every validate checks every pair of placements of
+  geometry outputs and
   every copy pair of each instanced output for material
   interpenetration, with no entry in the asset. Built in because the
   requirement is universal — what everyone writes every time is a
@@ -2101,7 +2183,10 @@ below adds only its measurement and judgment:
   overlap thinner than the bar on any axis is under the bar before
   any solid is built, so flush-built kits clear their
   touching pairs without kernel work. One entry, `pairs`/`self_pairs`
-  counted, failing pairs only; touching passes. The copy pass keeps
+  counted, failing pairs only; touching passes. A pair is read in the
+  innermost frame that holds both placements, so pairs the parents
+  place alike are intersected once, and each is named by its paths.
+  The copy pass keeps
   copies per-copy, failing pairs `name[i]`. A non-watertight
   prototype fails only where box overlap leaves copy pairs
   unresolved. The guard's parameters are spec-frozen: no asset-level
@@ -2145,7 +2230,8 @@ below adds only its measurement and judgment:
   of the scope, and still judges the spacing by the gap to a partner
   the requirement never mentioned.) Clearance alone has a one-vs-rest form,
   `"outputs": [a], "others": true`: `a` keeps `min` from every other
-  geometry output the asset has at validate time (images are not
+  placement of a geometry output the asset has at validate time
+  (images are not
   partners), so a part added later is covered instead of being a pair
   nobody wrote. The entry reports `pairs`, `nearest` with its
   `distance`, and `detail.failing_partners`. `self` composes over
@@ -2303,9 +2389,13 @@ below adds only its measurement and judgment:
   one-sided entries: the declaration that opens a hole in the guard
   must carry its own ceiling in the same entry, or the ceiling half
   goes unwritten the way unpaired waivers do. *Cede.* A declared
-  embed takes its pairs over from the guard (the pair form its
-  cross-output pair, the copy forms that output's copy pairs) and
-  polices them under its own band whether it passes or fails. The
+  embed takes its pairs over from the guard (the pair form the pairs
+  of placements it paired, the copy forms that output's copy pairs)
+  and polices them under its own band whether it passes or fails. A
+  tire and a rim embedded inside each wheel leave the tires of two
+  wheels to the guard, and a pair of leftovers paired at the root is
+  ceded like any other: the entry and the guard both name it by
+  path. The
   guard reports them under `ceded`: never a silent gap, never a
   double fire. Cede is definitional: the guard's requirement sentence
   reads "no interpenetration *outside declared embedded bands*", so
@@ -2322,7 +2412,9 @@ below adds only its measurement and judgment:
   placement, and data-placed ops (`place`, `mate`) that move the part
   as one body. Two consumer outputs mapping into the same identity
   under the same composed placement, neither data-placed, inherit the
-  sub-asset's declared pair embeds, and an output inheriting a
+  sub-asset's declared pair embeds, between the placements of the
+  two that the consumer's parents place by the same matrix, and an
+  output inheriting a
   copy-form embed cedes its own copy pairs. A rigid motion of the
   whole set keeps every pair's depth, which the sub-asset's own
   per-identity validation already proved. A scaled placement, a
@@ -2437,7 +2529,8 @@ in place of the human's number. A number the agent derived from the
 request puts the agent's arithmetic in that place, and waits for
 approval; so does a request that names the change and leaves the
 number to the agent. Agent-owned invariants stay freely editable.
-A requirements file addresses its own asset's outputs, groups, and
+A requirements file addresses its own asset's outputs, groups,
+parents, and
 knobs in that asset's local frame. A group a human-owned entry names
 is declared in that file, since a group's members are the entry's
 reach, and one declared in the asset file is the agent's to narrow
@@ -4389,9 +4482,8 @@ The word *scene* is held for the engine's meaning: an asset whose
 outputs place other assets, with lights (Future Work: Lights) and
 later cameras. A scene is a kind of asset, never a second unit, so
 one root asset per project (§4.2) holds. What it adds is
-verification in world space (clearance between placed assets, a
-walkable path, light coverage) and an export that keeps each placed
-asset's identity (§9).
+verification in world space (a walkable path, light coverage) and an
+export that keeps each placed asset's identity (§9).
 
 ### Operator extensions
 

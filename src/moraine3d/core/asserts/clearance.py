@@ -66,11 +66,11 @@ _NO_MAX = {
 }
 
 
-def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
+def validate_entry(aid: str, a: dict, raw_outputs, groups: dict, parents=()) -> None:
     """Parse-time shape of a clearance entry (DESIGN 5.2): the pair form
     names 2 distinct subjects; the one-vs-rest form (``others``) and the
-    copy form (``self`` alone) name one; ``self`` refuses a group (copy
-    pairs belong to one output); ``min`` is stated and positive;
+    copy form (``self`` alone) name one; ``self`` refuses a group and a
+    parent (copy pairs belong to one output); ``min`` is stated and positive;
     ``max``, the pair form's alone and never beside ``self``, exceeds
     it."""
     common.check_flag(aid, a, "others", "for the two-output form")
@@ -80,7 +80,7 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
         # own copies under its own min, no partner to borrow one from.
         common.check_one_output(
             aid, a, raw_outputs, "clearance",
-            "the spacing between one output's copies", groups,
+            "the spacing between one output's copies", groups, parents=parents,
         )
         if a.get("self") is None:
             raise AssetError(
@@ -98,18 +98,17 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             aid, a, raw_outputs, "clearance",
             "the one output kept clear of every other; drop "
             "'others' for a two-output pair",
-            groups,
+            groups, parents=parents,
         )
     else:
-        common.check_pair(aid, a, "clearance", raw_outputs, groups)
+        common.check_pair(aid, a, "clearance", raw_outputs, groups, parents=parents)
     common.check_flag(aid, a, "self", "to skip per-copy pairs")
     if a.get("self"):
         for o in a["outputs"]:
-            if o in groups:
-                raise common.group_refusal(
-                    aid, "clearance", o, groups,
-                    "'self' judges one output's own copy pairs",
-                )
+            common.one_output(
+                aid, "clearance", o, groups, parents,
+                "'self' judges one output's own copy pairs",
+            )
     gap = a.get("min")
     if gap is None:
         raise AssetError(
@@ -137,3 +136,17 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             f"({gap:g}): the band [min, max] holds the closest approach "
             f"({MAX_UNIT})",
         )
+
+
+def pair_names(a: dict) -> list[str] | None:
+    """The two names the pair form relates; the one-vs-rest form and
+    the copy form have no second name."""
+    outs = a["outputs"]
+    return list(outs) if len(outs) == 2 else None
+
+
+def pair_plain(a: dict) -> tuple[bool, bool]:
+    """Under ``self`` each name is one output, whose copy pairs the
+    entry reads, never a parent."""
+    plain = not a.get("self")
+    return plain, plain

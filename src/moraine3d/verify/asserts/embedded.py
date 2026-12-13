@@ -2,9 +2,10 @@
 axis — a declared intent that material interpenetrates, judged in a
 ``min``/``max`` band on the same load-bearing depth measure as the
 overlap guard, over a pair of subjects or over one instanced output's
-copy pairs (``self``, ``connected``). A declared embed cedes its pairs
-from the guard (``cedes``), which reports what it ceded — never a
-silent gap.
+copy pairs (``self``, ``connected``). The pair form is judged over the
+corresponding pairs of its two names' placements. A declared embed
+cedes those pairs from the guard (``cedes``), which reports what it
+ceded — never a silent gap.
 """
 
 from __future__ import annotations
@@ -12,20 +13,30 @@ from __future__ import annotations
 from ...core.asserts import embedded as spec
 from ...core.asserts.common import DEPTH_BAR
 from ...core.mesh import Image, Instances
+from ...core.placement import Pair
 from .. import depth
 from . import common
 
 
 def cedes(a: dict, ctx: common.Context) -> tuple[set[frozenset], set[str]]:
     """What one embedded entry polices instead of the guard (DESIGN
-    5.2): the pair form cedes its cross-output pair — a group pair every
-    member cross pair, since the entry polices the union's intersection,
-    which those pairs form — and the copy forms cede that output's copy
-    pairs."""
+    5.2): the pair form cedes the placements it pairs, side against
+    side — every cross pair of a side that stands for several, since
+    the entry polices the union's intersection, which those pairs form
+    — and no pair of placements it did not pair. Names that pair in no
+    one way judge nothing and cede nothing. The copy forms cede that
+    output's copy pairs."""
     if len(a["outputs"]) == 2:
         x, y = a["outputs"]
+        found = ctx.tree.pairing(ctx.names(x), ctx.names(y))
+        if found.ambiguous is not None:
+            return set(), set()
         return (
-            {frozenset((p, q)) for p in ctx.members(x) for q in ctx.members(y) if p != q},
+            {
+                frozenset((p.path, q.path))
+                for pair in found.pairs
+                for p in pair.parts(pair.a) for q in pair.parts(pair.b)
+            },
             set(),
         )
     return set(), {a["outputs"][0]}
@@ -59,17 +70,20 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
     entry["min"] = mn
     entry["max"] = mx  # None -> JSON null: declared unbounded, visibly
     if len(outs) == 2:
-        _check_pair(entry, ctx, outs[0], outs[1], mn, mx)
+        common.over_pairs(
+            entry, outs, ctx,
+            lambda sub, pair: _check_pair(sub, ctx, pair, outs[0], outs[1], mn, mx),
+        )
     else:
         _check_copies(entry, a, ctx, outs[0], mn, mx)
 
 
 def _check_pair(
-    entry: dict, ctx: common.Context, name_a: str, name_b: str,
+    entry: dict, ctx: common.Context, pair: Pair, name_a: str, name_b: str,
     mn: float, mx: float | None,
 ) -> None:
-    """The pair form: the two outputs' intersection depth against the
-    band."""
+    """The pair form: the intersection depth of one corresponding pair
+    against the band, each side the union of what it stands for."""
     if mn == 0.0 and mx is None:
         # The pair form's pure free-overlap declaration: a band
         # admitting every depth reads no verdict, so the intersection
@@ -78,7 +92,10 @@ def _check_pair(
         entry["measured"] = False
         entry["ok"] = True
         return
-    (ma, why_a), (mb, why_b) = ctx.solid(name_a), ctx.solid(name_b)
+    (ma, why_a), (mb, why_b) = (
+        ctx.union(ctx.member(p).key for p in pair.parts(side))
+        for side in (pair.a, pair.b)
+    )
     why = why_a or why_b
     if why is not None:
         common.refuse(entry, why)

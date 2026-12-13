@@ -35,11 +35,11 @@ REFUSALS = {
 }
 
 
-def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
+def validate_entry(aid: str, a: dict, raw_outputs, groups: dict, parents=()) -> None:
     """Parse-time shape of a count entry (DESIGN 5.2): one subject —
     ``outputs`` naming one output (its copy count; a plain mesh counts
-    one; a group is refused — a sum of copy counts is no output's
-    count) or ``faces`` naming one tagged face set ``[output, tag]``
+    one; a group and a parent are refused — a sum of copy counts is no
+    output's count) or ``faces`` naming one tagged face set ``[output, tag]``
     (its patches; no copy index, since tags ride the prototype and the
     set is counted once) — and ``value`` or a ``min``/``max`` band, all
     non-negative integers."""
@@ -55,7 +55,7 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
     if has_outputs:
         common.check_one_output(
             aid, a, raw_outputs, "count", "one output's copy count", groups,
-            "counts one output's copies",
+            "counts one output's copies", parents,
         )
         unit = "copies"
     else:
@@ -73,7 +73,7 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             f"assert '{aid}' 'faces' must be [output, tag] (a declared "
             f"output name and a face-group name) - one face set, its "
             f"patches counted",
-            groups, "count",
+            groups, "count", parents,
         )
         unit = "patches"
 

@@ -20,8 +20,7 @@ from support.recipes import build_recipe
 from tests.test_export import parse_glb, read_accessor
 
 # One tire and one rim, built once around the origin with the axle
-# along X, and placed by four parents. The checks still read an
-# output's unplaced form, which sits half under the ground.
+# along X, and placed by four parents.
 CAR = '''R = 0.3
 tire = mo.cylinder(id = "tire_outer", radius = R, height = 0.2, segments = 24)
 bore = mo.cylinder(id = "tire_bore", radius = 0.2, height = 0.3, segments = 24)
@@ -33,8 +32,6 @@ body = mo.transform(mo.box(id = "body_box", size = [1.2, 0.4, 2.4]), id = "body_
 mo.output("tire", tire)
 mo.output("rim", rim)
 mo.output("body", body)
-mo.waive("tire", "not_sunk")
-mo.waive("rim", "not_sunk")
 '''
 WHEELS = '''mo.parent("wheel_fl", ["tire", "rim"], translate = [0.75, R, 0.8])
 mo.parent("wheel_fr", ["tire", "rim"], translate = [-0.75, R, 0.8])
@@ -195,6 +192,7 @@ def test_the_budgets_count_each_placement(tmp_path, monkeypatch, capsys):
 
 NESTED = SLAB + '''mo.parent("hatch", ["slab"], pivot = [0, 1, 0], rotate_deg = [90, 0, 0])
 mo.parent("car", ["hatch"], pivot = [0.5, 0, 0], translate = [1, 0, 0], rotate_deg = [0, 90, 0])
+mo.waive_asset("grounded")
 '''
 
 
@@ -297,7 +295,7 @@ def test_a_deep_hierarchy_exports(tmp_path, monkeypatch):
 ROW = '''block = mo.transform(mo.box(id = "block_box", size = [0.2, 0.2, 0.2]), id = "block_up", translate = [0, 0.1, 0])
 count = mo.param("count", 3, min = 0, max = 8)
 mo.output("blocks", mo.array(block, id = "block_row", count = count, step_translate = [0.5, 0, 0]))
-mo.output("slab", mo.transform(mo.box(id = "slab_box", size = [1, 0.1, 1]), id = "slab_up", translate = [0, 0.05, -2]))
+mo.output("slab", mo.transform(mo.box(id = "slab_box", size = [1, 0.1, 1]), id = "slab_up", translate = [0, 0.05, -4]))
 mo.parent("near", ["blocks"], pivot = [0.5, 0, 0], translate = [0, 0, 1])
 mo.parent("far", ["blocks", "slab"], translate = [0, 0, 3])
 '''

@@ -1,6 +1,7 @@
 """``clearance`` (DESIGN 5.2): the minimum surface distance between two
-subjects — or between one output and every other geometry output the
-asset has at validate time (``others``) — is at least ``min``,
+subjects — or between one subject and every other placement of a
+geometry output the asset has at validate time (``others``) — is at
+least ``min``,
 inclusive; any touch or pierce fails. With ``max`` (the pair form) the
 closest approach also lies at or under it.
 The least gap is already universal over an instanced subject (the
@@ -20,6 +21,8 @@ overlap guard's domain.
 
 from __future__ import annotations
 
+from ...core.asserts import clearance as spec
+from ...core.placement import Pair
 from ..distance import closest_copy_pair, self_clearance_pairs
 from . import common
 
@@ -27,8 +30,20 @@ from . import common
 def check(entry: dict, a: dict, ctx: common.Context) -> None:
     """Fill a clearance entry: see the module docstring; failing partners
     ride ``detail.failing_partners``, failing copy pairs
-    ``detail.failing_pairs``."""
-    s = common.PairScope(ctx, entry, a, None, key="min")
+    ``detail.failing_pairs``. The pair form is judged over the
+    corresponding pairs of its two names' placements."""
+    names = spec.pair_names(a)
+    if names is not None:
+        common.over_pairs(
+            entry, names, ctx, lambda sub, pair: _check(sub, a, ctx, pair),
+            plain=spec.pair_plain(a),
+        )
+    else:
+        _check(entry, a, ctx, None)
+
+
+def _check(entry: dict, a: dict, ctx: common.Context, pair: Pair | None) -> None:
+    s = common.PairScope(ctx, entry, a, None, key="min", pair=pair)
     gap_min = s.tol
     if s.why is not None:
         common.refuse(entry, s.why)

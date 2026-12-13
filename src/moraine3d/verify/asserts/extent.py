@@ -1,8 +1,11 @@
 """``extent`` (DESIGN 5.2): ``query``'s own measurement made gating —
-one ``measure`` of a subject's world-space vertex bounds (an output
-with its copies united, a group, or one tagged face set) against a
+one ``measure`` of a subject's vertex bounds (an output with its
+copies united, a group, a parent with what it holds placed, or one
+tagged face set) against a
 stated ``value`` within ``tol`` or a ``min``/``max`` band; ``measured``
-rides every evaluable entry. ``every`` reads each copy of the subject
+rides every evaluable entry. An output's name reads its unplaced form,
+and a parent's what it holds, the parent's own matrix included, in the
+frame that holds the parent (the entry's ``frame``). ``every`` reads each copy of the subject
 on its own instead — a dimension of each part, where the union form
 states a dimension of the set — and reports the copy counts and the
 measurements' span.
@@ -15,6 +18,7 @@ import numpy as np
 from ...core import mating
 from ...core.asserts import extent as spec
 from ...core.mesh import Instances
+from ...core.placement import path_text
 from ...core.predicates import FaceGroupError, resolve_face_group
 from .. import bounds
 from . import common
@@ -39,31 +43,36 @@ def _face_group(a: dict, value, face, instance):
     return mating.group_triangles(tf.mesh, tf.faces), tf.matrix, None
 
 
-def _subject_boxes(a: dict, ctx: common.Context, every: bool):
+def _subject_boxes(entry: dict, a: dict, ctx: common.Context, every: bool):
     """Resolve the entry's subject once for both forms: ``(subject,
     counts, boxes, why)`` — the subject's label, the copy count per
-    name, and per name ``(labels, lo, hi)`` with ``lo``/``hi`` of shape
-    ``(k, 3)``: one box per copy under ``every`` (a plain mesh: its one
-    copy, labeled by its name; a group: every member's copies), else
-    one box per name (the copies united, or the one indexed copy of the
-    face form). The whole-output refusals (image, empty, non-finite)
+    member, and per member ``(labels, lo, hi)`` with ``lo``/``hi`` of
+    shape ``(k, 3)``: one box per copy under ``every`` (a plain mesh:
+    its one copy, labeled by its name; a group or a parent: every
+    member's copies), else one box per member (the copies united, or
+    the one indexed copy of the face form). A subject that names a
+    parent writes the frame it is read in to the entry. The
+    whole-output refusals (image, empty, non-finite)
     fire first on every form, so one defect has one sentence.
     """
     face = a.get("faces")
     if face is not None:
         subject = f"face set '{common.face_label(face)}'"
-        names = [face[0]]
+        members = ctx.subject([face[0]])[1]
     else:
         name = a["outputs"][0]
         subject = f"output '{name}'"
-        names = ctx.members(name)
+        frame, members = ctx.subject([name])
+        if frame is not None:
+            entry["frame"] = path_text(frame)
     counts: dict[str, int] = {}
     boxes: list[tuple[list[str], np.ndarray, np.ndarray]] = []
-    for m in names:
-        why = ctx.refusal(m)
+    for member in members:
+        m = member.label
+        why = ctx.refusal(member.key)
         if why is not None:
             return subject, counts, boxes, why
-        value = ctx.values[m]
+        value = ctx.values[member.output]
         instanced = isinstance(value, Instances)
         k = len(value.transforms) if instanced else 1
         counts[m] = k
@@ -83,9 +92,9 @@ def _subject_boxes(a: dict, ctx: common.Context, every: bool):
                     pts = pts @ matrix[:3, :3].T + matrix[:3, 3]
                 lo, hi = pts.min(axis=0)[None], pts.max(axis=0)[None]
         elif every and instanced:
-            lo, hi = ctx.copy_bounds(m)
+            lo, hi = ctx.copy_bounds(member.key)
         else:
-            blo, bhi = ctx.world_bounds(m)
+            blo, bhi = ctx.world_bounds(member.key)
             lo, hi = blo[None], bhi[None]
         labels = [f"{m}[{i}]" for i in range(len(lo))] if instanced and every else [m]
         boxes.append((labels, lo, hi))
@@ -94,9 +103,10 @@ def _subject_boxes(a: dict, ctx: common.Context, every: bool):
 
 def check(entry: dict, a: dict, ctx: common.Context) -> None:
     """Fill an extent entry (DESIGN 5.2): one ``measure`` of the subject's
-    world-space vertex bounds — an output (its copies united, measured
+    vertex bounds — an output (its copies united, measured
     on actual transformed vertices, never on transformed box corners),
-    an output group (its members united the same way) or one tagged
+    an output group (its members united the same way), a parent (what
+    it holds, placed, united the same way) or one tagged
     face set (a copy index required on an instanced
     output, as ``mated`` requires it: a copy is never guessed) — must
     meet the stated ``value`` within ``tol`` or lie in the ``min``/``max``
@@ -111,7 +121,7 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
     if a.get("every"):
         _every(entry, a, ctx, what, ax)
         return
-    subject, _counts, boxes, why = _subject_boxes(a, ctx, every=False)
+    subject, _counts, boxes, why = _subject_boxes(entry, a, ctx, every=False)
     if why is not None:
         entry["ok"] = False
         entry["fix"] = why
@@ -141,7 +151,7 @@ def _every(entry: dict, a: dict, ctx: common.Context, what: str, ax: int) -> Non
     (a plain member by its name) with their number, all of them under
     ``detail.failing_copies``.
     """
-    subject, counts, boxes, why = _subject_boxes(a, ctx, every=True)
+    subject, counts, boxes, why = _subject_boxes(entry, a, ctx, every=True)
     if why is not None:
         entry["ok"] = False
         entry["fix"] = why

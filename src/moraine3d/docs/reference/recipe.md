@@ -316,7 +316,9 @@ and places them: the point `pivot` of what it holds lands on
 Y, then Z, as `transform` turns). `pivot` defaults to the origin and
 `translate` to `pivot`, so a part built around the origin needs
 `translate` alone, and a part that turns in place `pivot` and
-`rotate_deg`. There is no scale.
+`rotate_deg`. There is no scale. A parent reaches 1,000,000 m from
+the asset's origin and no further (`bad_parent`): its `pivot` and
+`translate`, as written and as the parents above place them.
 
 An output is built once and may be a child of several parents, each
 a **placement** of it, named by its path (`wheel_fl/tire`). The
@@ -326,6 +328,13 @@ an output, and is declared in this asset: a child under an `if` is
 held under the same `if`. Parents, groups, and outputs share one
 namespace. The declaration belongs to the asset file. The IR writes
 every key of an entry, the numbers as the build resolved them.
+
+An assert and a `mo.group` take a parent's name where they take an
+output's, in either file, and `validate` reads every output where
+its parents place it (see *Asset assertions* and *checks*). A
+requirement uses the least structure-dependent name that can say it:
+`tire` and `rim` hold however the wheels are arranged, `wheel_fl`
+only while that parent stands.
 
 An export writes each parent as a node of its name, sitting at its
 pivot, with a node under it for each child, and each output's mesh

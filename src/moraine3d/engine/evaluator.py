@@ -632,6 +632,8 @@ class Evaluation:
             }
             if sub.groups:
                 bundle["groups"] = sub.groups
+            if sub.parents:
+                bundle["parents"] = sub.parents
             empty = self._empty_of(path, token)
             if sub.absent or empty:
                 bundle["absent"] = sorted({*(sub.absent or ()), *empty})

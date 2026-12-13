@@ -156,10 +156,36 @@ REFUSED = {
         "bad_parent", "'rotate_deg' must be [x, y, z]"),
     "a_scale": (
         'mo.parent("left", ["tire"], scale = 2)\n', "bad_declaration", "scale"),
+    "a_pivot_past_the_reach": (
+        'mo.parent("left", ["tire"], pivot = [0, -1.1e6, 0])\n',
+        "bad_parent", "parent 'left' reaches past 1,000,000 m from the asset's origin: 'pivot'"),
+    "a_translate_past_the_reach": (
+        'mo.parent("left", ["tire"], translate = [8e5, 8e5, 0])\n',
+        "bad_parent", "parent 'left' reaches past 1,000,000 m from the asset's origin: 'translate'"),
+    "a_pivot_a_millimeter_past_the_reach": (
+        'mo.parent("left", ["tire"], pivot = [1000000.001, 0, 0], translate = [0, 0, 0])\n',
+        "bad_parent", "parent 'left' reaches past 1,000,000 m from the asset's origin: 'pivot'"),
+    "a_translate_a_millimeter_past_the_reach": (
+        'mo.parent("left", ["tire"], translate = [0, 0, -1000000.001])\n',
+        "bad_parent", "parent 'left' reaches past 1,000,000 m from the asset's origin: 'translate'"),
+    "a_reach_the_parents_above_add_up_to": (
+        'mo.parent("inner", ["tire"], translate = [6e5, 0, 0])\n'
+        'mo.parent("outer", ["inner"], translate = [6e5, 0, 0])\n',
+        "bad_parent", "parent 'inner' reaches past 1,000,000 m"),
+    "a_reach_that_comes_back": (
+        'mo.parent("d", ["tire"], translate = [-8e5, 0, 0])\n'
+        'mo.parent("c", ["d"], translate = [-8e5, 0, 0])\n'
+        'mo.parent("b", ["c"], translate = [8e5, 0, 0])\n'
+        'mo.parent("a", ["b"], translate = [8e5, 0, 0])\n',
+        "bad_parent", "parent 'b' reaches past 1,000,000 m"),
+    "numbers_that_cancel": (
+        'mo.parent("inner", ["tire"], translate = [1e16, 0, 0])\n'
+        'mo.parent("outer", ["inner"], pivot = [1e16, 0, 0], translate = [0, 0, 0])\n',
+        "bad_parent", "parent 'outer' reaches past 1,000,000 m from the asset's origin: 'pivot'"),
     "a_placement_that_overflows": (
         'mo.parent("inner", ["tire"], translate = [1e308, 0, 0])\n'
         'mo.parent("outer", ["inner"], translate = [1e308, 0, 0])\n',
-        "bad_parent", "parent 'inner' puts what it holds nowhere finite"),
+        "bad_parent", "parent 'outer' reaches past 1,000,000 m"),
 }
 
 
@@ -169,13 +195,28 @@ def test_a_parent_the_tree_cannot_hold_is_refused(tmp_path, case):
     an output or another parent; a parent is held by one parent at
     most and never by itself; its name shares the namespace of outputs
     and groups; its placement is three vectors, with no scale; and
-    every placement's matrix is finite.
+    its `pivot` and `translate`, as declared and as the parents above
+    place them, lie within 1e6 m of the asset's origin.
     DESIGN 8.2: the refusal states what failed and the fix."""
     lines, code, said = REFUSED[case]
     e = refusal(tmp_path, PARTS + lines)
     assert e.code == code and said in e.message, e.message
     assert e.detail["site"].startswith("asset.star:")
     json.dumps(e.to_dict())
+
+
+def test_a_parent_at_the_reach_is_held(tmp_path):
+    """DESIGN 4.1: a parent reaches 1e6 m from the asset's origin and
+    no further, the distance the straight one, so a parent above that
+    only turns keeps what it holds within reach: a composed position
+    is refused past the rounding of the turns above it."""
+    lines = (
+        'mo.parent("left", ["tire"], translate = [1e6, 0, 0])\n'
+        'mo.parent("turned", ["left"], rotate_deg = [0, 0, 2])\n'
+        'mo.parent("again", ["turned"], rotate_deg = [10, 45, 80])\n'
+    )
+    built = ir(build_recipe(tmp_path, PARTS + lines))
+    assert set(built["parents"]) == {"left", "turned", "again"}
 
 
 def test_a_requirements_file_declares_no_parent(tmp_path):
@@ -227,20 +268,20 @@ def test_optional_names_a_parent(tmp_path):
     assert asset_mod.loads(json.dumps(on)).optional == {"boot": "spare"}
 
 
-@pytest.mark.parametrize("line, said", [
-    ('mo.assert_extent(id = "wide", outputs = ["left"], measure = "size_x", max = 1)\n',
-     "names the parent 'left'"),
-    ('mo.group("pair", ["left", "body"])\n', "names the parent 'left'"),
-])
-def test_an_assert_and_a_group_take_no_parent(tmp_path, line, said):
-    """DESIGN 5.2: an entry takes an output's name or a group's, and a
-    group holds outputs. DESIGN 8.2: the refusal names what the parent
-    holds, the names the entry can take."""
-    for files in ({}, {"asset.requirements.star": line}):
-        text = WHEELS + ("" if files else line)
-        e = refusal(tmp_path / ("human" if files else "agent"), text, files=files)
-        assert said in e.message, e.message
-        assert e.code in ("bad_assert_outputs", "bad_group")
+def test_an_assert_and_a_group_take_a_parent(tmp_path):
+    """DESIGN 5.2: an entry takes a parent's name where it takes an
+    output's. DESIGN 4.1: a group's member is an output or a parent.
+    Either file declares both."""
+    lines = (
+        'mo.group("pair", ["left", "body"])\n'
+        'mo.assert_extent(id = "wide", outputs = ["left"], measure = "size_x", max = 1)\n'
+    )
+    for files in ({}, {"asset.requirements.star": lines}):
+        text = WHEELS + ("" if files else lines)
+        doc = ir(build_recipe(tmp_path / ("human" if files else "agent"), text, files=files))
+        assert doc["groups"] == {"pair": ["left", "body"]}
+        assert doc["asserts"][0]["outputs"] == ["left"]
+        assert doc["asserts"][0]["owner"] == ("human" if files else "agent")
 
 
 LOADED = {
@@ -259,15 +300,24 @@ LOADED = {
     "a_component_that_is_no_number": (
         {"left": {"children": ["tire"], "translate": [0.0, "1", 0.0]}},
         "'translate' must be [x, y, z]"),
-    "a_placement_that_overflows": (
-        {"inner": {"children": ["tire"], "translate": [1e308, 0.0, 0.0]},
-         "outer": {"children": ["inner"], "translate": [1e308, 0.0, 0.0]}},
-        "parent 'inner' puts what it holds nowhere finite"),
-    "a_node_translation_that_overflows": (
-        {"inner": {"children": ["tire"], "translate": [-1e308, 0.0, 0.0]},
-         "outer": {"children": ["inner"], "pivot": [1e308, 0.0, 0.0],
-                   "translate": [1e308, 0.0, 0.0]}},
-        "parent 'inner' puts what it holds nowhere finite"),
+    "a_translate_past_the_reach": (
+        {"left": {"children": ["tire"], "translate": [1.1e6, 0.0, 0.0]}},
+        "parent 'left' reaches past 1,000,000 m"),
+    "a_translate_a_millimeter_past_the_reach": (
+        {"left": {"children": ["tire"], "translate": [1000000.001, 0.0, 0.0]}},
+        "parent 'left' reaches past 1,000,000 m from the asset's origin: 'translate'"),
+    "a_pivot_a_millimeter_past_the_reach": (
+        {"left": {"children": ["tire"], "pivot": [0.0, 1000000.001, 0.0]}},
+        "parent 'left' reaches past 1,000,000 m from the asset's origin: 'pivot'"),
+    "a_reach_the_parents_above_add_up_to": (
+        {"inner": {"children": ["tire"], "translate": [6e5, 0.0, 0.0]},
+         "outer": {"children": ["inner"], "translate": [6e5, 0.0, 0.0]}},
+        "parent 'inner' reaches past 1,000,000 m"),
+    "numbers_that_cancel": (
+        {"inner": {"children": ["tire"], "translate": [1e16, 0.0, 0.0]},
+         "outer": {"children": ["inner"], "pivot": [1e16, 0.0, 0.0],
+                   "translate": [0.0, 0.0, 0.0]}},
+        "parent 'outer' reaches past 1,000,000 m"),
 }
 
 
@@ -275,8 +325,7 @@ LOADED = {
 def test_an_ir_read_as_it_is_gets_the_same_checks(case):
     """DESIGN 4.1: the format rules of root `parents` hold for an IR
     however it was written, so reading one checks its tree as the
-    build does, down to the finite matrix of every placement and the
-    finite translation of every node."""
+    build does, down to how far every parent reaches."""
     parents, said = LOADED[case]
     with pytest.raises(AssetError) as e:
         asset_mod.loads(_doc(parents))

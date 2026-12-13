@@ -1,18 +1,24 @@
 """What every kind's evaluation shares (DESIGN 5.2): one validate's
-``Context`` (the memos every kind reads an output through, the group
-resolution, the geometry roster), the entry conventions (honesty keys,
-owner-ruled fix advice, the unchecked roster, the storage-noise floor),
-the face-set readers, the dimension judgment, and the pair scope the
-distance kinds start from.
+``Context`` (the memos every kind reads an output through, the
+resolution of a name over the groups and the placements, the geometry
+roster), the entry conventions (honesty keys, owner-ruled fix advice,
+the unchecked roster, the storage-noise floor), the face-set readers,
+the dimension judgment, the pair scope the distance kinds start from,
+and the pass over the corresponding pairs of a two-sided entry.
 """
 
 from __future__ import annotations
 
+import dataclasses
+
+import numpy as np
+
 from ...core import mating
-from ...core.asserts.common import NOISE_FLOOR
+from ...core.asserts.common import NOISE_FLOOR, ambiguity
 from ...core.mesh import Image, Instances, Value, proto_of
+from ...core.placement import ROOT, Pair, Part, Tree, path_text
 from ...core.predicates import FaceGroupError, resolve_face_group
-from .. import bounds, depth, solids
+from .. import bounds, depth, placing, solids
 from ..distance import (
     aabb_gap,
     copy_bounds as source_copy_bounds,
@@ -202,18 +208,22 @@ def face_label(spec) -> str:
     return f"{spec[0]}.{spec[1]}" + (f"[{spec[2]}]" if len(spec) > 2 else "")
 
 
-def face_triangles(values: dict[str, Value], spec):
+def face_triangles(values: dict[str, Value], spec, matrix=None):
     """World triangles of one mated face ``[output, tag, instance?]``, or
     ``(None, error)`` — the shared resolver's refusal, whose message is
     the unevaluatable reason and whose code names it (tag presence, copy
-    index, emptiness are evaluation facts)."""
+    index, emptiness are evaluation facts). ``matrix`` moves them as
+    one placement of the output does."""
     name, tag = spec[0], spec[1]
     inst = spec[2] if len(spec) > 2 else None
     try:
         tf = resolve_face_group(values[name], tag, inst, subject=f"output '{name}'")
     except FaceGroupError as e:
         return None, e
-    return mating.group_triangles(tf.mesh, tf.faces, tf.matrix), None
+    tri = mating.group_triangles(tf.mesh, tf.faces, tf.matrix)
+    if matrix is not None and not np.array_equal(matrix, placing.IDENTITY):
+        tri = tri @ matrix[:3, :3].T + matrix[:3, 3]
+    return tri, None
 
 
 def read_bound(lo, hi, what: str, ax: int):
@@ -282,20 +292,38 @@ def conclude(entry: dict, fix: list[str], detail: dict | None = None) -> None:
             entry["detail"] = detail
 
 
+@dataclasses.dataclass(frozen=True)
+class Member:
+    """One output's form in a measure. ``label`` is how the report
+    names it: the placement's path, or the output's name for its
+    unplaced form and for an output no parent holds. ``key`` is what
+    the ``Context`` memos read it by."""
+
+    label: str
+    key: object
+    output: str
+
+
 class Context:
     """One validate's shared state for every assert kind (DESIGN 5.2):
-    the evaluated ``values``, the root output ``groups``, what declared
-    kinds cede from the guard (``ceded``, collected by the dispatcher
-    from the kinds' ``cedes`` hooks), and one memo per output for the
-    refusal reason, the solid, the exact world bounds (united and per
-    copy) and the triangle source, so a kind never rebuilds what
-    another already built. ``proto_manifold`` and ``copy_bounds`` are
-    the caller's memos shared with the enclosure check.
+    the evaluated ``values``, each an output's unplaced form, the root
+    output ``groups``, the asset's placements (``tree``, over root
+    ``parents``), what declared kinds cede from the guard (``ceded``,
+    collected by the dispatcher from the kinds' ``cedes`` hooks), and
+    one memo per measured form for the refusal reason, the solid, the
+    exact bounds (united and per copy) and the triangle source, so a
+    kind never rebuilds what another already built. A form is read by
+    its key: an output's name for the unplaced form, and the output
+    with a matrix for the form one placement gives it in one frame
+    (``key``). Two placements that put an output the same way share a
+    key, and with it every memo. ``proto_manifold`` and ``copy_bounds``
+    are the caller's memos shared with the enclosure check.
     """
 
     def __init__(
         self, values: dict[str, Value], *, proto_manifold=None, copy_bounds=None,
         groups: dict[str, list[str]] | None = None, empty=(),
+        parents: dict[str, dict] | None = None,
     ) -> None:
         self.values = values
         # The outputs declared with no copies (DESIGN 4.1): absent, so
@@ -304,83 +332,208 @@ class Context:
         self.proto_manifold = proto_manifold
         self._copy_bounds_of = copy_bounds
         self.groups = groups or {}
-        # (cross-output pairs, outputs whose copy pairs) declared kinds
-        # police instead of the guard — filled before any check runs.
+        self.tree = Tree(parents, values)
+        # (cross pairs of placements by path, outputs whose copy pairs)
+        # declared kinds police instead of the guard — filled before
+        # any check runs.
         self.ceded: tuple[set[frozenset], set[str]] = (set(), set())
-        self._refusals: dict[str, str | None] = {}
-        self._manifolds: dict[str, tuple] = {}
-        self._tri_sources: dict[str, tuple] = {}
-        self._bounds: dict[str, tuple] = {}
-        self._copy_bounds: dict[str, tuple] = {}
+        self._refusals: dict = {}
+        self._placed: dict = {}
+        self._manifolds: dict = {}
+        self._unions: dict = {}
+        self._tri_sources: dict = {}
+        self._bounds: dict = {}
+        self._copy_bounds: dict = {}
         # The asset's geometry outputs: the guard's pair universe and the
         # partner set of a one-vs-rest clearance (images are not parts).
         self.geometry = sorted(n for n, v in values.items() if not isinstance(v, Image))
 
-    def members(self, name: str) -> list[str]:
-        """A group's members; an output is its own one member."""
+    # -- names ----------------------------------------------------
+
+    def names(self, name: str) -> list[str]:
+        """The names one name of an entry stands for: a group's
+        members, and an output or a parent itself."""
         return self.groups.get(name, [name])
 
-    def refusal(self, name: str) -> str | None:
-        """Why an output cannot be measured (image, empty, non-finite),
-        or None — the predicates alone, no triangle gather."""
+    def vacant(self) -> dict[str, list[str]]:
+        """Each parent that has nothing to place (DESIGN 4.1), with
+        the outputs it holds, all of them absent."""
+        return {
+            p: self.tree.holds(p) for p in self.tree.parents
+            if not self.tree.present(p)
+        }
+
+    def unexcused(self, excused) -> dict[str, list[str]]:
+        """For each parent that has nothing to place, the outputs it
+        holds that ``excused``, the optional names whose knob is off,
+        does not excuse for an entry that reaches them through it
+        (DESIGN 5.2): those neither optional themselves nor below an
+        optional parent on the way down."""
+        tree = self.tree
+        owed: dict[str, set[str]] = {}
+        # Innermost first, without recursion: the depth is the author's.
+        for name in sorted(tree.parents, key=lambda n: -len(tree.frame_of(n))):
+            found: set[str] = set()
+            if name not in excused:
+                for child in tree.parents[name]["children"]:
+                    if child in tree.parents:
+                        found |= owed[child]
+                    elif child not in excused:
+                        found.add(child)
+            owed[name] = found
+        return {p: sorted(owed[p]) for p in tree.parents if not tree.present(p)}
+
+    def resolution(self, names) -> dict[str, list[str]]:
+        """What the names an entry takes stand for, for the entry's
+        ``members``: a group's members, and the placements a parent
+        holds, by path, a parent that is a group's member included."""
+        found: dict[str, list[str]] = {}
+        for name in names:
+            if name in self.groups:
+                found[name] = list(self.groups[name])
+        for name in [*names, *(m for held in list(found.values()) for m in held)]:
+            if name in self.tree.parents and name not in found:
+                found[name] = [
+                    path_text(leaf.path)
+                    for unit in self.tree.units(name) for leaf in unit.leaves
+                ]
+        return found
+
+    @staticmethod
+    def key(output: str, matrix: np.ndarray):
+        """The key of an output's form under ``matrix``: the output's
+        name where the matrix moves nothing."""
+        if np.array_equal(matrix, placing.IDENTITY):
+            return output
+        return (output, np.ascontiguousarray(matrix, dtype=np.float64).tobytes())
+
+    def member(self, part: Part) -> Member:
+        return Member(
+            part.output if part.path is None else path_text(part.path),
+            self.key(part.output, part.matrix), part.output,
+        )
+
+    def subject(self, names) -> tuple[tuple[str, ...] | None, list[Member]]:
+        """What a measure without a partner reads (DESIGN 5.2): the
+        frame, None where every name is an output's, and the forms. An
+        output's name is its unplaced form; a parent's is what it
+        holds, placed, the parent's own matrix included."""
+        found = self.tree.subject([m for n in names for m in self.names(n)])
+        return found.frame, [self.member(p) for p in found.parts]
+
+    # -- memos, by key --------------------------------------------
+
+    @staticmethod
+    def _output(key) -> str:
+        return key if isinstance(key, str) else key[0]
+
+    @staticmethod
+    def _matrix(key) -> np.ndarray:
+        return np.frombuffer(key[1], dtype=np.float64).reshape(4, 4)
+
+    def value(self, key) -> Value:
+        """The value a key reads: the output's own, or that value as
+        the key's matrix places it."""
+        if isinstance(key, str):
+            return self.values[key]
+        if key not in self._placed:
+            self._placed[key] = placing.placed(self.values[key[0]], self._matrix(key))
+        return self._placed[key]
+
+    def refusal(self, key) -> str | None:
+        """Why a form cannot be measured (an image, empty, non-finite,
+        or placed, its copies with it, beyond what a float32 holds), or
+        None — the predicates and the bounds alone, no triangle
+        gather."""
+        name = self._output(key)
         if name not in self._refusals:
             self._refusals[name] = source_why(self.values[name], name)
-        return self._refusals[name]
-
-    def solid(self, name: str):
-        """World-space solid of an output or a group, or ``(None, why)``."""
-        if name not in self._manifolds:
-            if name in self.groups:
-                # A group's solid is its members' union; the first member
-                # that cannot be built is the group's reason.
-                parts = []
-                for m in self.groups[name]:
-                    s, why = self.solid(m)
-                    if why is not None:
-                        self._manifolds[name] = (None, why)
-                        break
-                    parts.append(s)
-                else:
-                    import manifold3d
-
-                    self._manifolds[name] = (
-                        manifold3d.Manifold.batch_boolean(parts, manifold3d.OpType.Add),
-                        None,
+        if key not in self._refusals:
+            why = self._refusals[name]
+            if why is None:
+                # Not ``> FLOAT32_MAX``: a NaN is out of range too.
+                with np.errstate(over="ignore", invalid="ignore"):
+                    reach = np.abs(self.world_bounds(key))
+                if not bool((reach <= placing.FLOAT32_MAX).all()):
+                    why = (
+                        f"output '{name}' is placed beyond what a float32 "
+                        f"holds; fix the finite check first"
                     )
-                return self._manifolds[name]
+            self._refusals[key] = why
+        return self._refusals[key]
+
+    def solid(self, key):
+        """World-space solid of one form, or ``(None, why)``."""
+        name = self._output(key)
+        if not isinstance(key, str) and self.refusal(key) is not None:
+            return None, self.refusal(key)
+        if name not in self._manifolds:
             v = self.values[name]
             if self.proto_manifold is not None and not isinstance(v, Image):
                 self._manifolds[name] = solids.world_manifold(v, name, self.proto_manifold(name))
             else:
                 self._manifolds[name] = solids.world_manifold(v, name)
-        return self._manifolds[name]
+        if key not in self._manifolds:
+            base, why = self._manifolds[name]
+            self._manifolds[key] = (
+                (None, why) if why is not None
+                else (placing.placed_solid(base, self._matrix(key)), None)
+            )
+        return self._manifolds[key]
 
-    def world_bounds(self, name: str):
+    def union(self, keys):
+        """The solid of several forms together, or ``(None, why)``:
+        the first form that cannot be built is the reason."""
+        keys = tuple(keys)
+        if len(keys) == 1:
+            return self.solid(keys[0])
+        if keys not in self._unions:
+            parts = []
+            for k in keys:
+                s, why = self.solid(k)
+                if why is not None:
+                    self._unions[keys] = (None, why)
+                    break
+                parts.append(s)
+            else:
+                import manifold3d
+
+                self._unions[keys] = (
+                    manifold3d.Manifold.batch_boolean(parts, manifold3d.OpType.Add),
+                    None,
+                )
+        return self._unions[keys]
+
+    def world_bounds(self, key):
         # One bounds memo and one bounds source for every assert kind:
         # exact world AABBs, sound for disjointness culling and for the
         # distance path's gap/cull boxes alike.
-        if name not in self._bounds:
-            self._bounds[name] = bounds.world_bounds(self.values[name])
-        return self._bounds[name]
+        if key not in self._bounds:
+            self._bounds[key] = bounds.world_bounds(self.value(key))
+        return self._bounds[key]
 
-    def copy_bounds(self, name: str):
+    def copy_bounds(self, key):
         """Exact per-copy world AABBs ``(lo (k, 3), hi (k, 3))`` of an
         instanced output."""
-        if name not in self._copy_bounds:
-            if self._copy_bounds_of is not None:
-                self._copy_bounds[name] = self._copy_bounds_of(name)
+        if key not in self._copy_bounds:
+            if self._copy_bounds_of is not None and isinstance(key, str):
+                self._copy_bounds[key] = self._copy_bounds_of(key)
             else:
-                self._copy_bounds[name] = bounds.copy_world_bounds(self.values[name])
-        return self._copy_bounds[name]
+                self._copy_bounds[key] = bounds.copy_world_bounds(self.value(key))
+        return self._copy_bounds[key]
 
-    def under_bar(self, na: str, nb: str) -> bool:
-        (lo_a, hi_a), (lo_b, hi_b) = self.world_bounds(na), self.world_bounds(nb)
+    def under_bar(self, ka, kb) -> bool:
+        (lo_a, hi_a), (lo_b, hi_b) = self.world_bounds(ka), self.world_bounds(kb)
         return bool(depth.under_depth_bar(lo_a, hi_a, lo_b, hi_b))
 
-    def tri_source(self, name: str):
-        if name not in self._tri_sources:
-            self._tri_sources[name] = world_tri_source(self.values[name], name)
-        return self._tri_sources[name]
+    def tri_source(self, key):
+        if key not in self._tri_sources:
+            why = self.refusal(key)
+            self._tri_sources[key] = (
+                (None, why) if why is not None
+                else world_tri_source(self.value(key), self._output(key))
+            )
+        return self._tri_sources[key]
 
     def proto_solid(self, name: str):
         if self.proto_manifold is not None:
@@ -389,31 +542,130 @@ class Context:
         return solids.to_manifold(mesh.vertices, mesh.faces)
 
 
+def _held(parts) -> bool:
+    """Whether a parent holds any of the placements measured."""
+    return any(p.path is not None and len(p.path) > 1 for p in parts)
+
+
+def over_pairs(entry: dict, names, ctx: Context, measure, plain=(True, True)) -> None:
+    """Judge a two-sided entry over the corresponding pairs of the
+    placements of its two ``names`` (DESIGN 5.2). ``measure(entry, pair)`` fills an
+    entry for one pair, in the frame that paired it. Pairs whose
+    relative positions are the same are measured once, and the entry
+    passes when every measure does. Where no parent holds what is
+    measured there is one pair, and the entry is that measure's alone.
+    Otherwise it carries the ``frame`` measured in and the pairs
+    ``judged``, side by side and by path, the measured one first; and
+    several measures ride ``measures``, each with its frame, its pairs,
+    and its numbers. Names that pair in no one way fail the entry with
+    the spelling that does (``plain``: whether each name is one a
+    parent's can stand in for), and a placement no frame found a
+    partner for is named under ``unchecked.unpaired``."""
+    found = ctx.tree.pairing(ctx.names(names[0]), ctx.names(names[1]))
+    if found.ambiguous is not None:
+        said = ambiguity(names, found.ambiguous, plain)
+        if entry["owner"] == "human":
+            said += (
+                "; ask the human which placement the requirement means - a "
+                "line of a requirements file changes with their approval"
+            )
+        refuse(entry, said)
+        return
+    runs: list[dict] = []
+    for same in found.distinct():
+        pair = same[0]
+        sub = dict(entry)
+        held = _held([q for p in same for q in (*p.parts(p.a), *p.parts(p.b))])
+        if held:
+            sub["frame"] = path_text(pair.frame)
+            sub["judged"] = [
+                [[path_text(u.path) for u in p.units(side)] for side in (p.a, p.b)]
+                for p in same
+            ]
+        measure(sub, pair)
+        if held and not sub["ok"]:
+            a_side, b_side = sub["judged"][0]
+            sub["fix"] = (
+                f"{', '.join(a_side)} against {', '.join(b_side)}: {sub['fix']}"
+            )
+        runs.append(sub)
+    if not runs:  # every name is present, so some frame pairs them
+        refuse(entry, f"'{names[0]}' and '{names[1]}' have no placement to pair")
+        return
+    if len(runs) == 1:
+        entry.update(runs[0])
+    else:
+        _merge(entry, runs)
+    if found.unpaired:
+        entry.setdefault("unchecked", {})["unpaired"] = [
+            path_text(p) for p in found.unpaired
+        ]
+
+
+def _merge(entry: dict, runs: list[dict]) -> None:
+    """Several measures in one entry: each run's own keys ride a row of
+    ``measures``, the entry passes when all do, and the honesty keys
+    are the entry's, where the report's rollups read them."""
+    header = dict(entry)
+    rows: list[dict] = []
+    fixes: list[str] = []
+    unchecked: dict[str, list] = {}
+    floor = False
+    for sub in runs:
+        settle_floor(sub)
+        row = {k: v for k, v in sub.items() if k not in header or header[k] != v}
+        if not row["ok"]:
+            fixes.append(row.pop("fix"))
+        for key, held in (row.pop("unchecked", None) or {}).items():
+            seen = unchecked.setdefault(key, [])
+            seen.extend(x for x in held if x not in seen)
+        floor = floor or row.pop("noise_floor", None) is not None
+        rows.append(row)
+    stronger = {row.get("stronger") for row in rows}
+    if len(stronger) == 1 and None not in stronger:
+        entry["stronger"] = stronger.pop()
+        for row in rows:
+            del row["stronger"]
+    entry["measures"] = rows
+    entry["ok"] = not fixes
+    if fixes:
+        entry["fix"] = "; ".join(fixes)
+    elif floor:
+        entry["noise_floor"] = NOISE_FLOOR
+    if unchecked:
+        entry["unchecked"] = unchecked
+
+
 class PairScope:
     """The subjects a distance kind measures between, resolved once
-    (DESIGN 5.2): ``outputs[0]`` against its partners — the one other
-    name, every other geometry output in the one-vs-rest form
-    (``others``, echoed with the partner count), or none in clearance's
-    copy form — with a name standing for the union of its group
-    members, and an ``[output, copy]`` side for that one copy, a
-    subject named ``output[copy]`` (``copies``) that views the output's
-    prototype and its one transform, never a world-space duplicate of
-    the mesh. ``srcs`` and ``bounds`` are the
-    members' triangle sources and exact boxes (a named copy's box is
-    the corner box ``every`` reads a copy under, outward of the exact
-    one); ``why`` is set when a member has no source or an output lacks
-    the copy a side names (the entry fails with that reason). ``scope``
-    is the ``self`` quantifier's range — both names of a pair, the
-    subject alone in the one-vs-rest form — and ``inst`` its instanced
-    outputs, a named copy not among them. The pair helpers measure between two names member-pair by
-    member-pair, each pair under its own proven bound (a union's bound
-    is not a member's). ``tol`` is the distance the kind judges by:
-    the entry's ``key``, or ``default_tol`` where the kind has one.
+    (DESIGN 5.2): one side against its partners — the other side of
+    ``pair``, one corresponding pair of the entry's two names; every
+    other placement of a geometry output in the one-vs-rest form
+    (``others``, echoed with the partner count), read in the asset's
+    root frame; or none in clearance's copy form, which reads the
+    output's unplaced form. A side stands for the union of its members
+    (``mem_a``, ``mem_b``: the placements of what it names, by label),
+    and an ``[output, copy]`` side for that one copy, a subject labeled
+    ``output[copy]`` (``copies``) that views the output's prototype and
+    its one transform, never a world-space duplicate of the mesh.
+    ``name_a`` and ``name_b`` are the sides as the entry names them.
+    ``srcs`` and ``bounds`` are the members' triangle sources and exact
+    boxes, by label (a named copy's box is the corner box ``every``
+    reads a copy under, outward of the exact one); ``why`` is set when
+    a member has no source or an output lacks the copy a side names
+    (the entry fails with that reason). ``scope`` is the ``self``
+    quantifier's range — both sides of a pair, the subject alone in the
+    one-vs-rest form — and ``inst`` its instanced members, a named copy
+    not among them. The pair helpers measure between two sides
+    member-pair by member-pair, each pair under its own proven bound (a
+    union's bound is not a member's). ``tol`` is the distance the kind
+    judges by: the entry's ``key``, or ``default_tol`` where the kind
+    has one.
     """
 
     def __init__(
         self, ctx: Context, entry: dict, a: dict, default_tol: float | None,
-        key: str = "tol",
+        key: str = "tol", pair: Pair | None = None,
     ) -> None:
         self.ctx = ctx
         # An absent tol is the kind's default (the parser admits null too).
@@ -428,37 +680,71 @@ class PairScope:
         self.bounds: dict = {}
         # The sides that name one copy, by label.
         self.copies: set[str] = set()
-        outs = [
-            o if isinstance(o, str) else self._copy(ctx, entry, *o)
-            for o in entry["outputs"]
-        ]
-        self.name_a = outs[0]
-        self.mem_a = ctx.members(self.name_a)
+        self._members: dict[str, list[str]] = {}
+        outs = entry["outputs"]
         # The one-vs-rest form (clearance only, DESIGN 5.2): the partners are
-        # every other geometry output the asset has now, so an output added
-        # later is covered instead of being a pair nobody wrote; a group's
-        # own members are the piece, never its partners.
+        # every other placement of a geometry output the asset has now, so an
+        # output added later is covered instead of being a pair nobody wrote;
+        # what the subject holds is the piece, never its partners.
         self.others_mode = bool(a.get("others"))
-        self.partners = (
-            [n for n in ctx.geometry if n not in self.mem_a] if self.others_mode else outs[1:]
-        )
+        rest: list[Member] = []
+        if pair is None and not self.others_mode and len(outs) == 2:
+            # A caller with no pair in hand reads the first one.
+            x, y = (o if isinstance(o, str) else o[0] for o in outs)
+            pair = ctx.tree.pairing(ctx.names(x), ctx.names(y)).pairs[0]
+        if pair is not None:
+            sides = [[ctx.member(p) for p in pair.parts(side)] for side in (pair.a, pair.b)]
+        elif self.others_mode:
+            mine, others = ctx.tree.against_rest(ctx.names(outs[0]))
+            # The subject in the order its names give, as a pair's side is.
+            order = [
+                leaf.path for n in ctx.names(outs[0])
+                for unit in ctx.tree.units(n) for leaf in unit.leaves
+            ]
+            mine = sorted(mine, key=lambda part: order.index(part.path))
+            geometry = set(ctx.geometry)
+            others = [p for p in others if p.output in geometry]
+            sides = [[ctx.member(p) for p in mine]]
+            rest = [ctx.member(p) for p in others]
+            if _held([*mine, *others]):
+                entry["frame"] = path_text(ROOT)
+        else:
+            sides = [ctx.subject([outs[0]])[1]]
+        loaded: list[Member] = []
+        shown: list[str] = []
+        for o, side in zip(outs, sides):
+            if isinstance(o, str):
+                shown.append(o)
+                self._members[o] = [m.label for m in side]
+                loaded.extend(side)
+            else:
+                label = self._copy(ctx, entry, side[0], o[1])
+                shown.append(label)
+                self._members[label] = self._members[o[0]] = [label]
+        self.name_a = shown[0]
+        self.mem_a = self._members[self.name_a]
+        for m in rest:
+            self._members[m.label] = [m.label]
+        loaded.extend(rest)
+        self.partners = [m.label for m in rest] if self.others_mode else shown[1:]
         if self.others_mode:
             entry["others"] = True
             entry["pairs"] = len(self.partners)
-        names = [self.name_a, *self.partners]
-        self.flat = list(dict.fromkeys(m for n in names for m in ctx.members(n)))
+        self.name_b = self.partners[0] if self.partners else None
+        self.mem_b = self._members[self.name_b] if self.name_b is not None else []
+        self.flat = list(dict.fromkeys(
+            m for n in [self.name_a, *self.partners] for m in self._members[n]
+        ))
         if self.why is not None:
             return
-        for n in self.flat:
-            if n in self.copies:
-                continue
-            src, why = ctx.tri_source(n)
+        for m in loaded:
+            src, why = ctx.tri_source(m.key)
             if why is not None:
                 self.why = why
                 return
-            self.srcs[n] = src
-            self.bounds[n] = ctx.world_bounds(n)
-        # `self`'s scope: both outputs of a pair; the named output alone in
+            self.srcs[m.label] = src
+            self.bounds[m.label] = ctx.world_bounds(m.key)
+        # `self`'s scope: both sides of a pair; the named side alone in
         # the one-vs-rest form (its partners are the rest of the asset, and
         # clearance against them already holds per copy).
         self.scope = self.mem_a if self.others_mode else self.flat
@@ -466,21 +752,26 @@ class PairScope:
             n for n in self.scope
             if self.srcs[n][1] is not None and n not in self.copies
         ]
-        self.name_b = self.partners[0] if self.partners else None
 
-    def _copy(self, ctx: Context, entry: dict, name: str, index: int) -> str:
+    def members(self, name: str) -> list[str]:
+        """The members of a side, by the name the entry gives it (a
+        copy's by its output too), and a partner of the one-vs-rest
+        form as its own one member."""
+        return self._members[name]
+
+    def _copy(self, ctx: Context, entry: dict, member: Member, index: int) -> str:
         """Resolve an ``[output, copy]`` side to its label (DESIGN 5.2).
         A copy the output does not have sets ``why`` (``missing_copy``)."""
-        label = f"{name}[{index}]"
+        label = f"{member.label}[{index}]"
         self.copies.add(label)
         if self.why is not None:
             return label
-        src, why = ctx.tri_source(name)
+        src, why = ctx.tri_source(member.key)
         if why is not None:
             self.why = why
         elif src[1] is None or index >= len(src[1]):
             self.why = missing_copy(
-                entry, name, index, None if src[1] is None else len(src[1]),
+                entry, member.output, index, None if src[1] is None else len(src[1]),
             )
         else:
             self.srcs[label] = copy_source(src, index)
@@ -488,10 +779,10 @@ class PairScope:
         return label
 
     def pair_broad(self, x: str, y: str) -> dict[tuple[str, str], float | None]:
-        """The broad-phase result per member pair of two names."""
+        """The broad-phase result per member pair of two sides."""
         return {
             (p, q): surface_distance(self.srcs[p], self.bounds[p], self.srcs[q], self.bounds[q], self.tol)
-            for p in self.ctx.members(x) for q in self.ctx.members(y)
+            for p in self.members(x) for q in self.members(y)
         }
 
     @staticmethod
@@ -502,7 +793,7 @@ class PairScope:
     def pair_gap(self, x: str, y: str) -> float:
         return min(
             aabb_gap(*self.bounds[p], *self.bounds[q])
-            for p in self.ctx.members(x) for q in self.ctx.members(y)
+            for p in self.members(x) for q in self.members(y)
         )
 
     def pair_exact(self, broad: dict) -> float:

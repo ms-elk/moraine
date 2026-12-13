@@ -36,14 +36,16 @@ KEY_MEANING = {
 SUBJECT = "measures between its two named outputs"
 
 
-def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
+def validate_entry(aid: str, a: dict, raw_outputs, groups: dict, parents=()) -> None:
     """Parse-time shape of a contact entry (DESIGN 5.2): ``outputs``
-    names 2 distinct subjects (either may be a group, or one copy of an
-    instanced output as ``[output, copy]``), ``every``, when present, a
+    names 2 distinct subjects (either may be a group, a parent, or one
+    copy of an instanced output as ``[output, copy]``), ``every``, when present, a
     non-empty subset of the names, none of them a side that names one
     copy, and ``min_area``, when present, a finite number > 0 (a
     written 0 would be the plain form spelled twice)."""
-    common.check_pair(aid, a, "contact", raw_outputs, groups, copies=True)
+    common.check_pair(
+        aid, a, "contact", raw_outputs, groups, copies=True, parents=parents,
+    )
     common.check_names(
         aid, a, "every", "outputs", [common.side_name(o) for o in a["outputs"]],
         "the outputs whose every copy must touch the other",
@@ -64,3 +66,15 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             f"assert '{aid}' 'min_area' must be a finite number > 0 ({AREA_UNIT}); "
             f"leave it out to require touch alone",
         )
+
+
+def pair_names(a: dict) -> list[str]:
+    """The two names the entry relates, a side that names one copy by
+    its output."""
+    return [common.side_name(o) for o in a["outputs"]]
+
+
+def pair_plain(a: dict) -> tuple[bool, bool]:
+    """A side that names one copy names an output, never a parent."""
+    first, second = (isinstance(o, str) for o in a["outputs"])
+    return first, second

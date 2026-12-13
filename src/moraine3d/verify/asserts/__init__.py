@@ -17,14 +17,15 @@ Each kind module exposes:
 - ``report_warnings(entries)`` (optional): advisory top-level rows
   the kind raises over a finished entry list.
 - ``cedes(a, ctx)`` (optional): what one entry of the kind polices
-  instead of the built-in guard — ``(cross-output pairs, outputs whose
-  copy pairs)`` — collected over the whole list into ``ctx.ceded``
-  before any check runs, so the guard reads one roster and a ceding
-  kind owns its own rule.
+  instead of the built-in guard — ``(cross pairs of placements, each
+  a pair of paths, outputs whose copy pairs)`` — collected over the
+  whole list into ``ctx.ceded`` before any check runs, so the guard
+  reads one roster and a ceding kind owns its own rule.
 
 The header every entry carries — ``assert``, ``kind``, ``builtin``,
-the subject (``outputs`` with the group resolution under ``members``,
-or ``faces``), the echoed keys, and ``owner`` — is written here, so
+the subject (``outputs`` with what a group or a parent stood for
+under ``members``, or ``faces``), the echoed keys, and ``owner`` — is
+written here, so
 the report reads the same across kinds and a weakened human-owned
 assertion is visible in the report, not just the file diff. Kind
 semantics are documented in the shipped reference (``moraine docs``)
@@ -32,6 +33,8 @@ and pinned by golden tests (DESIGN 5.2, 10).
 """
 
 from __future__ import annotations
+
+import numpy as np
 
 from ...core import asserts as vocab
 from ...core.mesh import Value
@@ -59,6 +62,7 @@ def check_asserts(
     values: dict[str, Value], asserts: list[dict], proto_manifold=None,
     *, ref_embeds: dict | None = None, groups: dict[str, list[str]] | None = None,
     copy_bounds=None, absent=(), excused=(), empty=(),
+    parents: dict[str, dict] | None = None,
 ) -> list[dict]:
     """Asset assertions (DESIGN 5.2): declarative constraints checked
     deterministically, gating like tier-1 checks — one entry per
@@ -69,15 +73,22 @@ def check_asserts(
     default, not by authorship); ``proto_manifold`` and ``copy_bounds``
     are the caller's memos; ``ref_embeds``
     (``Evaluation.embedded_via_refs()``) the cede coverage arriving
-    through references, folded into ``ctx.ceded`` with the kinds' own;
-    ``groups`` the asset's root ``groups`` object
-    (DESIGN 4.1) — a name an entry takes where it takes an output
-    resolves to the union of the group's members, and the entry echoes
-    the resolution under ``members``. ``absent`` names the outputs the
+    through references, folded into ``ctx.ceded`` with the kinds' own:
+    a pair of outputs it names cedes the pairs of their placements
+    that the asset's parents place alike, the relative position the
+    reference declared the embed in;
+    ``groups`` the asset's root ``groups`` object and ``parents`` its
+    root ``parents`` (DESIGN 4.1) — a name an entry takes where it
+    takes an output resolves to the union of a group's members, or to
+    what a parent holds, placed, and the entry echoes the resolution
+    under ``members``, a parent's as the paths of its placements.
+    ``absent`` names the outputs the
     asset does not have (DESIGN 4.1): an entry that reaches one fails
-    here, as itself, and is handed to no kind. ``excused`` names the
+    here, as itself, and is handed to no kind, and a parent with
+    nothing to place reaches every output it holds. ``excused`` names the
     optional ones whose knob is off (DESIGN 5.2): an entry whose absent
-    outputs are all among them judges nothing and says so. ``empty`` names
+    outputs are all among them, or reached through a parent among them,
+    judges nothing and says so. ``empty`` names
     the absent ones that are declared and have no copies, which a kind
     with a measure for them still judges (``count``). A kind the parser
     accepts but no module here evaluates raises rather than falling
@@ -85,14 +96,24 @@ def check_asserts(
     """
     ctx = common.Context(
         values, proto_manifold=proto_manifold, copy_bounds=copy_bounds,
-        groups=groups, empty=empty,
+        groups=groups, empty=empty, parents=parents,
     )
     absent = frozenset(absent)
+    vacant = ctx.vacant()
     lost = {
-        a["id"]: vocab.absent_names(a, ctx.groups, absent)
+        a["id"]: vocab.absent_names(a, ctx.groups, absent, vacant)
         for a in asserts if not a.get("builtin")
     }
+    # What each entry reaches that no knob excuses: an optional parent
+    # excuses what the entry reaches through it, and no other route.
     excused = frozenset(excused)
+    needed = lost
+    if excused:
+        owed = ctx.unexcused(excused)
+        needed = {
+            a["id"]: vocab.absent_names(a, ctx.groups, absent - excused, owed)
+            for a in asserts if not a.get("builtin")
+        }
     pairs: set[frozenset] = set()
     self_outputs: set[str] = set()
     for a in asserts:
@@ -102,7 +123,16 @@ def check_asserts(
             pairs |= p
             self_outputs |= s
     if ref_embeds:
-        pairs.update(frozenset(p) for p in ref_embeds.get("pairs", []))
+        placed: dict[str, list] = {}
+        for p in ctx.tree.placements:
+            placed.setdefault(p.output, []).append((p.path, p.matrix()))
+        pairs.update(
+            frozenset((path_x, path_y))
+            for x, y in ref_embeds.get("pairs", [])
+            for path_x, at_x in placed.get(x, [])
+            for path_y, at_y in placed.get(y, [])
+            if np.array_equal(at_x, at_y)
+        )
         self_outputs.update(ref_embeds.get("self", []))
     ctx.ceded = (pairs, self_outputs)
     entries: list[dict] = []
@@ -123,14 +153,14 @@ def check_asserts(
             entry["faces"] = a["faces"]
         else:
             entry["outputs"] = a["outputs"]
-            named = (
-                [n for n in a["outputs"] if isinstance(n, str) and n in ctx.groups]
+            named = ctx.resolution(
+                [n for n in a["outputs"] if isinstance(n, str)]
                 if a["outputs"] != "all" else []
             )
             if named:
-                # The resolution rides the entry: a reader sees which
-                # outputs the group stood for when this report was made.
-                entry["members"] = {n: list(ctx.groups[n]) for n in named}
+                # The resolution rides the entry: a reader sees what
+                # the name stood for when this report was made.
+                entry["members"] = named
         for key, default in getattr(mod, "ECHOED", {}).items():
             entry[key] = a[key] if default is common.REQUIRED else a.get(key, default)
         if "from_param" in a:
@@ -143,12 +173,10 @@ def check_asserts(
         counts = getattr(mod, "measures_no_copies", None)
         if gone and counts is not None and counts(a) and ctx.empty.issuperset(gone):
             mod.check(entry, a, ctx)
-        elif gone and excused.issuperset(gone):
+        elif gone and not needed[a["id"]]:
             common.leave_unjudged(entry, gone)
         elif gone:
-            common.refuse_absent(
-                entry, gone, [n for n in gone if n not in excused], ctx.empty,
-            )
+            common.refuse_absent(entry, gone, needed[a["id"]], ctx.empty)
         else:
             mod.check(entry, a, ctx)
         entries.append(entry)

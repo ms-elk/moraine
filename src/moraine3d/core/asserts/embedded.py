@@ -59,12 +59,12 @@ def band(a: dict) -> tuple[float, float | None]:
     return mn, a.get("max")
 
 
-def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
+def validate_entry(aid: str, a: dict, raw_outputs, groups: dict, parents=()) -> None:
     """Parse-time shape of an embedded entry (DESIGN 5.2): the pair form
-    names 2 distinct outputs (either may be a group — the union's
-    intersection depth); the copy forms name 1 output and carry
-    ``self`` or ``connected`` (a group is refused: copy pairs belong to
-    one output). ``min``/``max`` are the depth band in
+    names 2 distinct outputs (either may be a group or a parent — the
+    union's intersection depth); the copy forms name 1 output and carry
+    ``self`` or ``connected`` (a group and a parent are refused: copy
+    pairs belong to one output). ``min``/``max`` are the depth band in
     meters — a written ``min`` 0 is the free-overlap spelling on the pair
     form and the ``self`` form's default, while ``connected`` needs a
     positive ``min`` (a link is a positive embed); ``max`` optional but
@@ -83,17 +83,19 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
     ):
         raise AssetError("bad_assert_outputs", shape)
     for o in outs:
-        common.known_name(aid, o, raw_outputs, groups)
+        common.known_name(aid, o, raw_outputs, groups, parents)
     copy_form = bool(a.get("self")) or bool(a.get("connected"))
     if len(outs) == 1 and not copy_form:
         raise AssetError("bad_assert_outputs", shape)
-    if copy_form and outs[0] in groups:
-        raise common.group_refusal(
-            aid, "embedded", outs[0], groups,
+    if copy_form:
+        common.one_output(
+            aid, "embedded", outs[0], groups, parents,
             "'self'/'connected' judge one output's own copy pairs",
         )
     if len(outs) == 2 and not copy_form:
-        common.disjoint_subjects(aid, "embedded", outs, groups)
+        common.disjoint_subjects(
+            aid, "embedded", outs, groups, parents=parents, raw_outputs=raw_outputs,
+        )
     if len(outs) == 2 and copy_form:
         raise AssetError(
             "bad_assert",
@@ -142,3 +144,10 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             )
     common.check_flag(aid, a, "self", "to skip per-copy pairs")
     common.check_flag(aid, a, "connected", "for the pair or self form")
+
+
+def pair_names(a: dict) -> list[str] | None:
+    """The two names the pair form relates; the copy forms name one
+    output."""
+    outs = a["outputs"]
+    return list(outs) if len(outs) == 2 else None

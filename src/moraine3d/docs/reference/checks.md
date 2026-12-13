@@ -6,11 +6,16 @@ The contract of every check `validate` runs with no entry in the
 file. Per check: criterion, waivability, how an instanced output is
 quantified, and whether the entry appears when green. Asserts
 (`mo.assert_<kind>`, gating the same way) and budgets have their own
-sections. Per output, an entry each under `--full`, green or red:
+sections. An output parents hold (see *parents*) is checked for its
+shape once, unplaced, and for where it is in every placement; it
+keeps one entry and one waiver. Per output, an entry each under
+`--full`, green or red:
 
 - `finite`: no NaN/inf anywhere in the value: vertices, normals, UVs,
   extra attribute slots, instance transforms, material factors and
-  texture pixels (an image output: its pixels). Not waivable. Every
+  texture pixels (an image output: its pixels). A placement whose
+  vertices or copies land beyond what a float32 holds fails it too,
+  named under `detail.placements`. Not waivable. Every
   other check on a non-finite output is skipped.
 - `no_degenerate_tris`: no triangle whose height over its longest
   edge is 1e-9 m or less; usually exactly-coplanar boolean operands,
@@ -22,23 +27,29 @@ sections. Per output, an entry each under `--full`, green or red:
 - `watertight`: the surface is closed after welding coincident
   vertices. Not waivable. Prototype only.
 - `scale_sane`: the largest dimension lies in [0.001, 1000] m (an
-  instanced output: over all copies). Not waivable.
+  instanced output: over all copies; an output parents hold: over
+  all its placements). Not waivable.
 - `instancing_intact`: instanced outputs only, always green with the
   copy count: instancing reached the output unmerged.
 - `not_sunk`: the true minimum y over every copy's actual vertices is
-  no lower than 1e-3 m below the ground plane. Waivable per output
+  no lower than 1e-3 m below the ground plane, in every placement (a
+  failing entry names the lowest under `detail.placement`), so a
+  part built around the origin and lifted by its parent passes.
+  Waivable per output
   (`mo.waive("<output>", "not_sunk")`) for deliberate
   below-ground geometry only.
 
 Asset-level (`asset_checks` in the report; under `--full` one entry,
 green or red, when at least one geometry output passes `finite`):
 
-- `grounded`: the asset's lowest point is no more than 1e-3 m above
+- `grounded`: the asset's lowest point, each output where its
+  parents place it, is no more than 1e-3 m above
   the ground plane. How far it reaches below is `not_sunk`'s to
   judge. Waivable at the asset level (`mo.waive_asset("grounded")`)
   for support outside the asset.
 
-Under `--full`, listed only on failure, waiver, or an unquantified copy:
+Under `--full`, listed only on failure, waiver, or an unquantified
+copy or placement:
 
 - `not_enclosed`: the output does not lie entirely inside another
   single-mesh output's solid that is finite, watertight, and opaque
@@ -55,7 +66,10 @@ Under `--full`, listed only on failure, waiver, or an unquantified copy:
   fails when every copy is enclosed; when some copy's box lies inside
   a container's box without a failure, the green entry names the
   output under `unchecked.instanced_copies`. Per-copy enclosure is not
-  tested. Waivable per output (`mo.waive("<output>", "not_enclosed")`) for an
+  tested. Placements count as copies do, each placement of a
+  container being a container: the output fails when every placement
+  is enclosed, and when some are, the green entry names them under
+  `unchecked.placements`. Waivable per output (`mo.waive("<output>", "not_enclosed")`) for an
   intentional interior part.
 - `material_name_unique`: one material name bound to one content
   (name + factors + textures) across the asset's outputs; listed on

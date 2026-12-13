@@ -49,7 +49,7 @@ MEASURES = tuple(
 )
 
 
-def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
+def validate_entry(aid: str, a: dict, raw_outputs, groups: dict, parents=()) -> None:
     """Parse-time shape of an extent entry (DESIGN 5.2): one subject —
     ``outputs`` naming one output (its world-space vertex bounds, copies
     united) or ``faces`` naming one tagged face set ``[output, tag]`` /
@@ -70,7 +70,10 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             f"not neither",
         )
     if has_outputs:
-        common.check_one_output(aid, a, raw_outputs, "extent", "one subject's bounds", groups)
+        common.check_one_output(
+            aid, a, raw_outputs, "extent", "one subject's bounds", groups,
+            parents=parents,
+        )
     else:
         common.check_face_spec(
             aid, a["faces"], raw_outputs,
@@ -78,7 +81,7 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             f"instance] (a declared output name, a face-group name, and an "
             f"optional 0-based copy index for an instanced output) - one "
             f"face set; mated is the kind that relates two",
-            groups, "extent",
+            groups, "extent", parents,
         )
     measure = a.get("measure")
     if measure not in MEASURES:

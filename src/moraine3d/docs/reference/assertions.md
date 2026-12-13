@@ -223,7 +223,8 @@ opens with its call and its keys (`contact`, `clearance`, `mated`,
 `embedded`, `extent`, `offset`, `count`). The report names an entry by
 that id under the key `assert` (`"assert": "<id>"`), a failing one
 always and a green one under `validate --full`. An output name in a
-call may be a group's (see *groups*). The IR writes an entry as one
+call may be a group's (see *groups*) or a parent's (*placements*,
+below). The IR writes an entry as one
 JSON object per line under `"asserts"`, the same keys with `kind`,
 `owner`, and `site` beside them (see *A complete minimal asset*).
 `tol`, `min`, `max`, and `value` are meters on every length kind. On
@@ -317,6 +318,44 @@ requirement whose absent outputs are all optional under a knob that
 is off judges nothing and is counted under `unchecked.optional`. One
 absent output that is not excused still fails it.
 
+**Placements.** An output parents hold (`mo.parent`, see *parents*)
+has a placement under each, named by its path (`wheel_fl/tire`), and
+an entry reads placements. A parent's name is taken wherever the
+table's last column takes a group's.
+
+- One name alone (`extent`): an output's name is its unplaced form,
+  a parent's what it holds where the parent puts it, the parent's
+  own `translate` and `rotate_deg` included. The forms that read one
+  output's copies or faces (`self`, `connected`, `count`, `faces`,
+  `[output, copy]`) take an output, never a parent.
+- Two names are judged pair by pair. Inside each parent that holds
+  one placement of each name the two are a pair (the `tire` and the
+  `rim` of each wheel); what is left over pairs further out, the
+  asset's root last. Each pair is measured in the parent that paired
+  it (the axis of an `offset` is that parent's), pairs placed alike
+  are measured once, and the entry passes when every pair does. The
+  entry carries `frame` and, under `judged`, the pairs by path; pairs
+  placed differently are each a row of `measures`. A placement left
+  with no partner is named under `unchecked.unpaired`.
+- Names that pair in no one way are refused, at build in an asset
+  file (`bad_assert_outputs`) and as a failing entry from a
+  requirements file: `tire` against a `body` at the root, with four
+  tires placed. Write the parent in the output's place, an entry for
+  each: `outputs = ["wheel_fl", "body"]`. A form that takes no
+  parent (a face of `mated`, `[output, copy]`, `self`) says which by
+  where the two are held: under one parent, they pair inside it.
+- `others = True` takes every placement outside its subject as a
+  partner, another parent's placement of the same output included.
+- An `embedded` cedes from the overlap guard the pairs it paired and
+  no other: `tire` and `rim` inside each wheel, never the tires of
+  two wheels.
+- A parent with nothing to place is absent, and an entry that names
+  it fails over the outputs it holds. An optional parent excuses them
+  for that entry alone: one that reaches the same output by its own
+  name, or through another parent, still fails.
+- A placement that lies, its copies with it, beyond what a float32
+  holds fails the entry with the reason, as an image does.
+
 Examples: `examples/shelf_pair` (groups, the one-vs-rest clearance, a
 contained mate over every board, a feature-bound extent, count),
 `examples/scatter_field` (contact quantified per copy, free-overlap
@@ -329,7 +368,9 @@ The built-in overlap guard (report kind `no_overlap`; never
 authored. Its entry carries `builtin: true` and the reserved id
 `no_overlap`): every validate checks **every geometry-output pair
 and every copy pair of each instanced output** for material
-interpenetration, with no entry in the file. A intersected with B,
+interpenetration, with no entry in the file. An output parents hold
+is one part for each placement, where its parent puts it, named by
+its path. A intersected with B,
 computed exactly by the manifold3d kernel on world-space solids,
 must not be deeper than
 1e-5 m (the same float32 floor as contact's default.
@@ -369,8 +410,8 @@ embeds**: an `embedded` entry takes its pairs over (see
 A piece built from several outputs (a board
 and its posts, touching by construction) is named once with
 `mo.group("shelf_a", ["shelf_a_board", "shelf_a_posts"])` (two or
-more distinct outputs, never another group; one namespace with
-output names) and stands for the **union of its members** wherever
+more distinct outputs or parents, never another group; one namespace
+with output names) and stands for the **union of its members** wherever
 an entry takes an output name (per kind, the last column of the
 quantifier table in *Asset assertions*);
 `outputs = ["shelf_a"], others = True` is the one line "clear of

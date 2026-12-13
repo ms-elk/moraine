@@ -112,11 +112,24 @@ def walk(nodes: Iterable[Node]) -> Iterator[Node]:
         stack.extend(reversed(node.children))
 
 
-def nonfinite_parent(parents: Mapping[str, Mapping]) -> str | None:
-    """The outermost parent that puts what it holds nowhere finite, or
-    None: its matrix, composed with those of the parents above it, or
-    the translation its node is written with (DESIGN 9.1) overflows.
-    For a tree already checked to have no cycle."""
+# How far from the asset's origin a parent may reach (DESIGN 4.1), in
+# meters: within it a float64 holds where a parent puts what it holds
+# to 1e-9 m and better, so a measure reads the matrices as they are.
+PARENT_REACH = 1.0e6
+# What a position the parents above compose may exceed the reach by,
+# relative to it: the rounding of their turns, so a parent declared at
+# the reach is within it however the parents above turn it.
+_COMPOSED_SLACK = 1.0e-9
+
+
+def unreachable_parent(parents: Mapping[str, Mapping]) -> tuple[str, str] | None:
+    """The outermost parent that reaches past ``PARENT_REACH`` from the
+    asset's origin, with what of it does, or None (DESIGN 4.1): its
+    declared ``pivot`` or ``translate``, or where the parents above it
+    carry the point it turns about or the origin of what it holds.
+    The distance is the straight one, so a parent above that only
+    turns changes nothing. For a tree already checked to have no
+    cycle."""
     holder = {
         child: name for name, entry in parents.items()
         for child in entry["children"] if child in parents
@@ -129,19 +142,42 @@ def nonfinite_parent(parents: Mapping[str, Mapping]) -> str | None:
         base = depth.get(chain[-1], 0)
         for up, n in enumerate(reversed(chain)):
             depth.setdefault(n, base + up)
+
+    def within(point, slack: float = 0.0) -> bool:
+        # Not ``> PARENT_REACH``: a NaN is out of reach too.
+        return bool(np.linalg.norm(point) <= PARENT_REACH * (1.0 + slack))
+
     composed: dict[str, np.ndarray] = {}
     with np.errstate(over="ignore", invalid="ignore"):
         for name in sorted(parents, key=lambda n: (depth[n], n)):
             entry, above = parents[name], holder.get(name)
             own = parent_matrix(entry)
-            composed[name] = own if above is None else composed[above] @ own
-            origin = np.zeros(3) if above is None else np.asarray(
-                parents[above]["pivot"], dtype=np.float64
-            )
-            written = np.asarray(entry["translate"], dtype=np.float64) - origin
-            if not (np.isfinite(composed[name]).all() and np.isfinite(written).all()):
-                return name
+            top = np.eye(4) if above is None else composed[above]
+            composed[name] = top @ own
+            translate = np.asarray(entry["translate"], dtype=np.float64)
+            for what, point, slack in (
+                ("'pivot'", np.asarray(entry["pivot"], dtype=np.float64), 0.0),
+                ("'translate'", translate, 0.0),
+                ("'translate' as the parents above it place it",
+                 top[:3, :3] @ translate + top[:3, 3], _COMPOSED_SLACK),
+                ("the origin of what it holds, turned about its 'pivot' "
+                 "and placed by the parents above it",
+                 composed[name][:3, 3], _COMPOSED_SLACK),
+            ):
+                if not within(point, slack):
+                    return name, what
     return None
+
+
+def common_frame(a: Sequence[str], b: Sequence[str]) -> tuple[str, ...]:
+    """The innermost frame that holds both paths: the parents they
+    share from the root down."""
+    shared = 0
+    while (
+        shared < min(len(a), len(b)) - 1 and a[shared] == b[shared]
+    ):
+        shared += 1
+    return tuple(a[:shared])
 
 
 def _under(path: tuple[str, ...], frame: tuple[str, ...]) -> bool:
@@ -189,10 +225,18 @@ class Pair:
     a: tuple[Unit, ...]
     b: tuple[Unit, ...]
 
+    def units(self, side: tuple[Unit, ...]) -> tuple[Unit, ...]:
+        """A side's units without those another of them holds: a side
+        is a union, so a placement named twice is there once."""
+        return tuple(
+            u for u in side
+            if not any(_under(u.path, other.path) for other in side)
+        )
+
     def parts(self, side: tuple[Unit, ...]) -> tuple[Part, ...]:
         return tuple(
             Part(leaf.output, leaf.matrix(self.frame), leaf.path)
-            for unit in side for leaf in unit.leaves
+            for unit in self.units(side) for leaf in unit.leaves
         )
 
     @property
@@ -287,8 +331,12 @@ class Tree:
             sorted(placements, key=lambda p: p.path)
         )
         self._count: dict[str, int] = {}
+        # The frames that hold a placement: every parent on a path.
+        self._present: set[tuple[str, ...]] = set()
         for p in self.placements:
             self._count[p.output] = self._count.get(p.output, 0) + 1
+            self._present.update(p.path[:k] for k in range(1, len(p.path)))
+        self._ordered = sorted(self._present, key=lambda f: (-len(f), f)) + [ROOT]
 
     # -- names ----------------------------------------------------
 
@@ -298,8 +346,7 @@ class Tree:
 
     def present(self, parent: str) -> bool:
         """Whether a parent holds anything that is there to place."""
-        frame = self._frames[parent]
-        return any(_under(p.path, frame) for p in self.placements)
+        return self._frames[parent] in self._present
 
     def count(self, output: str) -> int:
         """How many placements an output has: one for an output no
@@ -356,11 +403,23 @@ class Tree:
             for n in ordered(roots)
         )
 
+    def holds(self, parent: str) -> list[str]:
+        """Every output a parent holds, at any depth, absent ones
+        included, sorted."""
+        found: set[str] = set()
+        stack = [parent]
+        while stack:
+            for child in self.parents[stack.pop()]["children"]:
+                if child in self.parents:
+                    stack.append(child)
+                else:
+                    found.add(child)
+        return sorted(found)
+
     def frames(self) -> list[tuple[str, ...]]:
         """Every frame that holds a placement, innermost first, the
         root last."""
-        found = {self._frames[n] for n in self.parents if self.present(n)}
-        return sorted(found, key=lambda f: (-len(f), f)) + [ROOT]
+        return list(self._ordered)
 
     def units(self, name: str) -> tuple[Unit, ...]:
         """What a name stands for, place by place: an output's
@@ -399,22 +458,18 @@ class Tree:
         ]
         if not held:
             return Subject(None, tuple(parts))
-        above = [self._frames[n][:-1] for n in held]
-        frame = above[0]
-        for other in above[1:]:
-            common = 0
-            while (
-                common < min(len(frame), len(other))
-                and frame[common] == other[common]
-            ):
-                common += 1
-            frame = frame[:common]
-        for name in held:
-            for unit in self.units(name):
-                parts += [
-                    Part(leaf.output, leaf.matrix(frame), leaf.path)
-                    for leaf in unit.leaves
-                ]
+        frame = self._frames[held[0]][:-1]
+        for name in held[1:]:
+            frame = common_frame(frame + (name,), self._frames[name])
+        # A placement two of the names both stand for is read once.
+        leaves = {
+            leaf.path: leaf
+            for name in held for unit in self.units(name) for leaf in unit.leaves
+        }
+        parts += [
+            Part(leaf.output, leaf.matrix(frame), leaf.path)
+            for leaf in leaves.values()
+        ]
         return Subject(frame, tuple(parts))
 
     def pairing(self, a: Sequence[str], b: Sequence[str]) -> Pairing:

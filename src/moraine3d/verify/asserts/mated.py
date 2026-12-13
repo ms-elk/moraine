@@ -4,7 +4,9 @@ world-space geometry, register in the entry's mode — ``coincident``
 ``tol``) or ``contained`` (coplanar within ``tol``, the part contour
 inside the anchor contour); the ``mate`` op's independent check.
 ``every`` judges each copy of the outputs it names, pairing two named
-outputs copy by copy.
+outputs copy by copy. Faces of two outputs are judged over the
+corresponding pairs of the outputs' placements; two faces of one
+output are read on its unplaced form.
 """
 
 from __future__ import annotations
@@ -33,11 +35,12 @@ _VERB = {
 }
 
 
-def _side(entry: dict, face, every, ctx: common.Context):
+def _side(entry: dict, face, every, ctx: common.Context, matrix=None):
     """One face of the entry as the copies it is judged on: ``(specs,
     why)`` — the spec as written, or under ``every`` one indexed spec
     per copy of its output (a plain mesh: its one copy), each with its
-    world triangles and mating frame. The first copy without a frame is
+    world triangles, moved as ``matrix`` places the output, and mating
+    frame. The first copy without a frame is
     the side's reason, its advice on the copy index ruled by the
     entry's owner (``common.face_reason``)."""
     name = face[0]
@@ -49,7 +52,7 @@ def _side(entry: dict, face, every, ctx: common.Context):
         specs = [face]
     out = []
     for s in specs:
-        tri, err = common.face_triangles(ctx.values, s)
+        tri, err = common.face_triangles(ctx.values, s, matrix)
         if err is not None:
             why = common.face_reason(entry, value, s, err)
             if err.code == "missing_instance" and entry["owner"] == "agent":
@@ -146,6 +149,23 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
     "coincident"`` — the entry under-claims, and nothing else reports it.
     ``every`` is ``_every``.
     """
+    names = spec.pair_names(a)
+    if names is None:
+        _check(entry, a, ctx, (None, None))
+        return
+    common.over_pairs(
+        entry, names, ctx,
+        lambda sub, pair: _check(
+            sub, a, ctx,
+            tuple(pair.parts(side)[0].matrix for side in (pair.a, pair.b)),
+        ),
+        plain=spec.pair_plain(a),
+    )
+
+
+def _check(entry: dict, a: dict, ctx: common.Context, placed) -> None:
+    """One pair of the two faces' outputs, each moved as its matrix of
+    ``placed`` says (None: the unplaced form)."""
     tol = a.get("tol")
     tol = spec.DEFAULT_TOL if tol is None else tol
     ang_tol = a.get("angle_tol_deg")
@@ -153,8 +173,11 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
     every = a.get("every") or []
     sides = []
     reasons: list[str] = []
-    for face in a["faces"]:
-        copies, why = _side(entry, face, every, ctx)
+    for face, matrix in zip(a["faces"], placed):
+        copies = None
+        why = None if matrix is None else ctx.refusal(ctx.key(face[0], matrix))
+        if why is None:
+            copies, why = _side(entry, face, every, ctx, matrix)
         if why is not None:
             reasons.append(why)
         sides.append(copies)

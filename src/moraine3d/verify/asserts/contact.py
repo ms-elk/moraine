@@ -30,6 +30,7 @@ import json
 import math
 
 from ...core.asserts import contact as spec
+from ...core.placement import PATH_SEPARATOR, Pair
 from ...core.sites import where
 from ..bearing import shared_area
 from ..distance import (
@@ -46,8 +47,16 @@ from . import common
 def check(entry: dict, a: dict, ctx: common.Context) -> None:
     """Fill a contact entry: see the module docstring; ``every`` names
     failing copies as ``name[i]`` (``detail.failing_copies``) and the
-    loosest copy rides the entry as ``every_max``."""
-    s = common.PairScope(ctx, entry, a, spec.DEFAULT_TOL)
+    loosest copy rides the entry as ``every_max``. The entry is judged
+    over the corresponding pairs of its two names' placements."""
+    common.over_pairs(
+        entry, spec.pair_names(a), ctx, lambda sub, pair: _check(sub, a, ctx, pair),
+        plain=spec.pair_plain(a),
+    )
+
+
+def _check(entry: dict, a: dict, ctx: common.Context, pair: Pair) -> None:
+    s = common.PairScope(ctx, entry, a, spec.DEFAULT_TOL, pair=pair)
     if s.why is not None:
         entry["ok"] = False
         entry["fix"] = s.why
@@ -55,24 +64,24 @@ def check(entry: dict, a: dict, ctx: common.Context) -> None:
     fix: list[str] = []
     detail: dict = {}
     every = a.get("every") or []
-    every_names = [m for n in every for m in ctx.members(n)]
+    every_names = [m for n in every for m in s.members(n)]
 
     def side(n: str) -> list[str]:
-        return s.mem_a if n in s.mem_a else ctx.members(s.name_b)
+        return s.mem_a if n in s.mem_a else s.mem_b
 
     # A plain output named alone is its side: the union check is its
     # one copy. A group's member is judged apart from the other members.
     quantified = [n for n in every_names if s.srcs[n][1] is not None or len(side(n)) > 1]
     min_area = a.get("min_area")
-    _check_union(entry, s, ctx, quantified, min_area, fix)
+    _check_union(entry, s, quantified, min_area, fix)
     if every:
-        _check_every(entry, s, ctx, every_names, quantified, min_area, fix, detail)
+        _check_every(entry, s, every_names, quantified, min_area, fix, detail)
     common.unchecked_instanced(entry, "instanced_copies", [n for n in s.inst if n not in every_names])
     common.conclude(entry, fix, detail)
 
 
 def _check_union(
-    entry: dict, s: common.PairScope, ctx: common.Context,
+    entry: dict, s: common.PairScope,
     quantified: list[str], min_area: float | None, fix: list[str],
 ) -> None:
     """The two sides as unions: the area they share, and, where
@@ -84,7 +93,7 @@ def _check_union(
         entry["min_area"] = min_area
         area = sum(
             _area_between(s, p, q, tol)
-            for p in s.mem_a for q in ctx.members(s.name_b)
+            for p in s.mem_a for q in s.mem_b
         )
         entry["area"] = round(area, 12)
         if not quantified and _short(entry, area, min_area):
@@ -134,7 +143,7 @@ class _Tally:
 
 
 def _check_every(
-    entry: dict, s: common.PairScope, ctx: common.Context,
+    entry: dict, s: common.PairScope,
     every_names: list[str], quantified: list[str], min_area: float | None,
     fix: list[str], detail: dict,
 ) -> None:
@@ -150,7 +159,7 @@ def _check_every(
             # checks imply.
             counts[n] = 1
             continue
-        counts[n] = _judge_copies(entry, s, ctx, n, min_area, tally)
+        counts[n] = _judge_copies(entry, s, n, min_area, tally)
     entry["every"] = counts
     if tally.closest is not None and "distance" not in entry:
         # The union's minimum is the per-copy minimum, every copy
@@ -188,10 +197,10 @@ def _check_every(
 
 
 def _judge_copies(
-    entry: dict, s: common.PairScope, ctx: common.Context,
+    entry: dict, s: common.PairScope,
     n: str, min_area: float | None, tally: _Tally,
 ) -> int:
-    """Each copy of output ``n`` against the other side, into ``tally``:
+    """Each copy of member ``n`` against the other side, into ``tally``:
     its distance and, in the bearing form, the face area it shares.
     Returns the copies judged."""
     tol = s.tol
@@ -205,7 +214,7 @@ def _judge_copies(
 
     # The other side's members (a group's union is the minimum
     # over them; an output is its own one member).
-    others = ctx.members(s.name_b) if n in s.mem_a else s.mem_a
+    others = s.mem_b if n in s.mem_a else s.mem_a
     k = 1 if plain else len(src[1])
     # The other output culled once to within tol of this output's
     # union box (sound for every copy's threshold test); each
@@ -282,15 +291,45 @@ def _short(entry: dict, area: float, min_area: float) -> bool:
     return common.misses(entry, math.sqrt(min_area) - math.sqrt(max(area, 0.0)))
 
 
+def _output_of(label: str) -> str:
+    """The output a member's label names: a placement's path ends in
+    it."""
+    return label.rsplit(PATH_SEPARATOR, 1)[-1]
+
+
 def _quantified_a_side(entry: dict) -> bool:
     """Whether the entry's ``every`` judged anything apart from the
     union: more than one copy of an output, or the members of a group
-    one by one."""
+    or a parent one by one."""
     grouped = {
         m for members in (entry.get("members") or {}).values()
         if len(members) > 1 for m in members
     }
-    return any(k > 1 or n in grouped for n, k in (entry.get("every") or {}).items())
+    every = dict(entry.get("every") or {})
+    for row in entry.get("measures") or []:
+        every.update(row.get("every") or {})
+    return any(
+        k > 1 or n in grouped or _output_of(n) in grouped for n, k in every.items()
+    )
+
+
+def _kind_of(entry: dict, name: str) -> str:
+    """Whether a name the entry resolved is a group or a parent: a
+    parent stands for placements, named by path."""
+    held = (entry.get("members") or {}).get(name) or []
+    return "parent" if any(PATH_SEPARATOR in m for m in held) else "group"
+
+
+def _named_side(entry: dict, label: str) -> str:
+    """The name the entry takes for the side a member is on: the
+    member's own, or the group or the parent that stood for it."""
+    side = {
+        m: g for g, members in (entry.get("members") or {}).items() for m in members
+    }
+    name = label if label in side else _output_of(label)
+    while name in side:
+        name = side[name]
+    return name
 
 
 def report_warnings(entries: list[dict]) -> list[dict]:
@@ -310,7 +349,7 @@ def report_warnings(entries: list[dict]) -> list[dict]:
     the names the entry takes: ``every`` names the side, which is the
     group where the instanced output is a group's member, and the copy
     form replaces that side with the member's own ``[output, copy]``,
-    a group having no copy."""
+    a group and a parent having no copy."""
     out: list[dict] = []
     for e in entries:
         if e.get("kind") != "contact":
@@ -326,11 +365,9 @@ def report_warnings(entries: list[dict]) -> list[dict]:
         if "asset" in e:
             w["asset"] = e["asset"]
         w.update(where(e))
-        side = {
-            m: g for g, members in (e.get("members") or {}).items() for m in members
-        }
-        sides = list(dict.fromkeys(side.get(n, n) for n in names))
-        first = names[0]
+        sides = list(dict.fromkeys(_named_side(e, n) for n in names))
+        first = _output_of(names[0])
+        whole = sides[0]
         w["note"] = (
             f"contact '{e['assert']}' is existential over instanced "
             f"{list(names)}: one near copy satisfies it for all, and an output "
@@ -338,8 +375,8 @@ def report_warnings(entries: list[dict]) -> list[dict]:
             f"diff; write \"every\": {json.dumps(sides)} if every copy "
             f"must touch, or one copy as the side if one copy does, "
             f"{json.dumps([first, 0])[:-2]}<copy>] in place of "
-            f"{json.dumps(side.get(first, first))}"
-            + (" (a group has no copy)" if first in side else "")
+            f"{json.dumps(whole)}"
+            + (f" (a {_kind_of(e, whole)} has no copy)" if whole != first else "")
         )
         out.append(w)
     return out

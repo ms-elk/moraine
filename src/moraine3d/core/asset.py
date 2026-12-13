@@ -355,7 +355,8 @@ def check_group(
     outputs named once, so an assert can take the piece where it takes
     an output (DESIGN 5.2). Group and output names share one namespace
     — an assert resolves a name without a second key saying which kind
-    it is. A member may be one of the ``absent`` names."""
+    it is. A member is an output or one of the ``parents``, or one of
+    the ``absent`` names."""
     if not isinstance(gname, str) or not OUTPUT_NAME_RE.fullmatch(gname):
         raise AssetError(
             "bad_group",
@@ -381,18 +382,14 @@ def check_group(
             f"(a group of one is that output; write its name)",
         )
     for m in members:
-        if m in parents:
+        if m not in raw_outputs and m not in absent and m not in parents:
+            listed = f"asset outputs: {sorted(raw_outputs)}"
+            if parents:
+                listed += f"; parents: {sorted(parents)}"
             raise AssetError(
                 "bad_group",
-                f"group '{gname}' names the parent '{m}'; a group holds "
-                f"outputs - list the outputs the parent holds",
-            )
-        if m not in raw_outputs and m not in absent:
-            raise AssetError(
-                "bad_group",
-                f"group '{gname}' names unknown output '{m}'; asset "
-                f"outputs: {sorted(raw_outputs)} (groups hold outputs, "
-                f"never other groups)",
+                f"group '{gname}' names unknown output '{m}'; {listed} "
+                f"(groups hold outputs and parents, never other groups)",
             )
 
 
@@ -521,17 +518,19 @@ def check_parent_tree(parents: dict, raw_outputs, groups) -> None:
                 break
     # Where the numbers are needed: a command that evaluates nothing
     # loads no kernel.
-    from .placement import nonfinite_parent
+    from .placement import PARENT_REACH, unreachable_parent
 
-    lost = nonfinite_parent(parents)
+    lost = unreachable_parent(parents)
     if lost is not None:
+        name, what = lost
         raise AssetError(
             "bad_parent",
-            f"parent '{lost}' puts what it holds nowhere finite: its "
-            f"'translate', 'pivot', and 'rotate_deg', composed with the "
-            f"parents above it, overflow; bring its 'translate' and "
-            f"'pivot', and theirs, into range",
-            parent=lost,
+            f"parent '{name}' reaches past {PARENT_REACH:,.0f} m from the "
+            f"asset's origin: {what}. A measure that far out no longer "
+            f"holds its tolerance, so every parent's 'pivot' and "
+            f"'translate' stay within it, placed by the parents above "
+            f"too; build the asset around its origin",
+            parent=name,
         )
 
 
@@ -690,7 +689,9 @@ def check_assert(
     parents: Mapping[str, dict] | None = None,
 ) -> None:
     """One ``asserts`` entry; ``label`` names it before its id is
-    known (``asserts[3]``) and ``seen_ids`` collects the ids seen."""
+    known (``asserts[3]``) and ``seen_ids`` collects the ids seen.
+    ``parents`` is the asset's root ``parents`` object, whose names an
+    entry takes beside the outputs and the groups."""
     if not isinstance(a, dict):
         raise AssetError("bad_assert", f"{label} must be an object")
     kind = a.get("kind")
@@ -750,20 +751,7 @@ def check_assert(
             raise AssetError(
                 "bad_assert", f"assert '{aid}': {vocab.key_refusal(kind, key)}"
             )
-    if parents:
-        try:
-            named = vocab.output_names(a)
-        except (KeyError, IndexError, TypeError):
-            named = set()  # the entry's shape is the kind's to refuse
-        held = sorted(n for n in (named if isinstance(named, set) else ()) if n in parents)
-        if held:
-            raise AssetError(
-                "bad_assert_outputs",
-                f"assert '{aid}' names the parent '{held[0]}' (root "
-                f"'parents'); an assert takes an output or a group - "
-                f"name what the parent holds: {parents[held[0]]['children']}",
-            )
-    mod.validate_entry(aid, a, raw_outputs, group_names)
+    mod.validate_entry(aid, a, raw_outputs, group_names, parents or {})
     if a.get("owner") not in vocab.OWNERS:
         # Required, never defaulted: an omitted owner defaulting to
         # "agent" would silently make a forgotten human requirement
@@ -773,6 +761,13 @@ def check_assert(
             f"assert '{aid}' needs 'owner': \"human\" (a requirement "
             f"the human stated) or \"agent\" (the agent's own "
             f"invariant)",
+        )
+    related = vocab.pair_names(a)
+    if parents and related is not None and a["owner"] == "agent":
+        # The asset file's own entry is refused (DESIGN 5.2); a
+        # requirement's fails in the report, where its owner reads it.
+        vocab.common.check_unambiguous(
+            aid, related, raw_outputs, group_names, parents, vocab.pair_plain(a),
         )
 
 

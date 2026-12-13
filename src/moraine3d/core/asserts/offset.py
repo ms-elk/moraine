@@ -90,10 +90,10 @@ def _check_measure(aid: str, measure) -> None:
         )
 
 
-def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
+def validate_entry(aid: str, a: dict, raw_outputs, groups: dict, parents=()) -> None:
     """Parse-time shape of an offset entry (DESIGN 5.2): ``outputs``
-    names two disjoint subjects, the reference first (an output or a
-    group, its bounds united); ``measure`` one position token or a pair
+    names two disjoint subjects, the reference first (an output, a
+    group, or a parent, its bounds united); ``measure`` one position token or a pair
     along one axis; and one judgment, ``value`` (+ ``tol``, m) or a
     ``min``/``max`` band (m; any edge may be negative, a position
     before the reference)."""
@@ -109,13 +109,19 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             f"less the first's; one output's own position or size is extent)",
         )
     for name in outs:
-        common.known_name(aid, name, raw_outputs, groups)
+        common.known_name(aid, name, raw_outputs, groups, parents)
     common.disjoint_subjects(
         aid, "offset", outs, groups,
         why="an output on both sides is measured from itself",
+        parents=parents, raw_outputs=raw_outputs,
     )
     _check_measure(aid, a.get("measure"))
     common.check_judgment(
         aid, a, "offset", "a finite length in meters", common.is_number, "offset"
     )
     common.check_tol(aid, a, TOL_UNIT)
+
+
+def pair_names(a: dict) -> list[str]:
+    """The two names the entry relates, the reference first."""
+    return list(a["outputs"])

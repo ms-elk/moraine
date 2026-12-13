@@ -41,7 +41,7 @@ KEY_MEANING = {
 SUBJECT = "relates two tagged faces"
 
 
-def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
+def validate_entry(aid: str, a: dict, raw_outputs, groups: dict, parents=()) -> None:
     """Parse-time shape of a mated entry: ``faces`` = exactly two
     ``[output, tag]`` / ``[output, tag, instance]`` lists over declared
     outputs; ``every`` a list of names drawn from them, whose faces then
@@ -59,7 +59,7 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
     if not isinstance(faces, list) or len(faces) != 2:
         raise AssetError("bad_assert_faces", shape)
     for f in faces:
-        common.check_face_spec(aid, f, raw_outputs, shape, groups, "mated")
+        common.check_face_spec(aid, f, raw_outputs, shape, groups, "mated", parents)
     if faces[0] == faces[1]:
         raise AssetError(
             "bad_assert_faces",
@@ -94,3 +94,15 @@ def validate_entry(aid: str, a: dict, raw_outputs, groups: dict) -> None:
             f"(normal anti-parallelism tolerance, degrees)",
         )
     common.check_tol(aid, a, TOL_UNIT)
+
+
+def pair_names(a: dict) -> list[str] | None:
+    """The two outputs whose faces the entry relates; two faces of one
+    output have no second name."""
+    first, second = a["faces"][0][0], a["faces"][1][0]
+    return [first, second] if first != second else None
+
+
+def pair_plain(a: dict) -> tuple[bool, bool]:
+    """A face spec names an output, never a parent."""
+    return False, False
