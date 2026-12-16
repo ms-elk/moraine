@@ -442,6 +442,47 @@ def node_transform(node: Node) -> dict:
     return keys
 
 
+def _stated(nodes: Sequence[Node], body) -> tuple[list[dict], list[int]]:
+    """A hierarchy as a glTF document states one: the flat list of its
+    nodes, a node before the nodes it holds and each list in its
+    order, and the indices of the roots. ``body(node)`` starts a
+    node's entry, which then takes its transform keys
+    (``node_transform``) and, where it holds any, the indices of its
+    ``children``. Flat and without recursion: the depth of a hierarchy
+    is the author's, and neither stating it nor serializing what is
+    stated may meet a limit on nesting."""
+    written: list[dict] = []
+    roots: list[int] = []
+    stack: list[tuple[Node, list[int]]] = [(n, roots) for n in reversed(nodes)]
+    while stack:
+        node, listed = stack.pop()
+        entry = body(node)
+        entry.update(node_transform(node))
+        listed.append(len(written))
+        written.append(entry)
+        if node.children:
+            entry["children"] = []
+            stack.extend((c, entry["children"]) for c in reversed(node.children))
+    return written, roots
+
+
+def hierarchy(nodes: Sequence[Node]) -> dict:
+    """The hierarchy as a display client builds it (DESIGN 7.2):
+    ``{"nodes", "roots"}``, the nodes an export writes under the
+    indices it writes them at, each with the transform keys it is
+    written with, so a display and the export place an output by the
+    same numbers. A parent's node is ``{"parent", "children"?}`` and an
+    output's ``{"output"}``."""
+    written, roots = _stated(
+        nodes,
+        lambda node: (
+            {"parent": node.name} if node.output is None
+            else {"output": node.output}
+        ),
+    )
+    return {"nodes": written, "roots": roots}
+
+
 def build_glb(
     values: dict[str, Value], generator: str,
     nodes: Sequence[Node] | None = None,
@@ -513,23 +554,13 @@ def build_glb(
         written = list(drawn.values())
         roots = list(range(len(written)))
     else:
-        written = []
-        roots = []
-        # A node before the nodes it holds, each list in its order.
-        # Without recursion: the depth of a hierarchy is the author's.
-        stack: list[tuple[Node, list[int]]] = [(n, roots) for n in reversed(nodes)]
-        while stack:
-            node, listed = stack.pop()
-            body: dict = (
+        written, roots = _stated(
+            nodes,
+            lambda node: (
                 {"name": node.name} if node.output is None
                 else dict(drawn[node.output])
-            )
-            body.update(node_transform(node))
-            listed.append(len(written))
-            written.append(body)
-            if node.children:
-                body["children"] = []
-                stack.extend((c, body["children"]) for c in reversed(node.children))
+            ),
+        )
 
     doc: dict = {
         "asset": {"version": "2.0", "generator": generator},

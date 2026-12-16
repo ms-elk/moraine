@@ -2,8 +2,10 @@
 parameter preview.
 
 Implements the Viewer Protocol (DESIGN 7.2):
-- ``asset_updated {project, outputs, glb_urls, image_urls, stats, asset}``
-  runtime -> client (``asset`` is the shared rollup ``stats`` prints)
+- ``asset_updated {project, outputs, glb_urls, hierarchy?, image_urls,
+  stats, asset}``
+  runtime -> client (``asset`` is the shared rollup ``stats`` prints,
+  ``hierarchy`` the declared parents as the nodes that place the GLBs)
 - ``param_schema {params, overridden}``               runtime -> client
 - ``workspace {projects, changed}``                   runtime -> client
   (workspace mode only, replayed first on connect; the roster is
@@ -20,12 +22,13 @@ Implements the Viewer Protocol (DESIGN 7.2):
 - ``set_asset {project}``                             client -> runtime
   (name-based: the project must be a member of the workspace roster,
   re-read from disk — no client-supplied paths, DESIGN 7.2)
-- ``screenshot_request {request_id, protocol, glb_urls, camera, size}``
+- ``screenshot_request {request_id, glb_urls, hierarchy?, camera,
+  size}``
   runtime -> client (dedicated file-state render session: a fresh
   override-free evaluation and a server-resolved camera pose)
 - ``screenshot_result {request_id, protocol, png | error}``
-  client -> runtime (results missing the protocol echo come from
-  pre-upgrade tabs and are ignored, DESIGN 7.2)
+  client -> runtime (results without the current protocol stamp come
+  from pre-upgrade tabs and are ignored, DESIGN 7.2)
 - ``watch_dead {error}``                              runtime -> client
   (sticky, replayed on connect: the file watch died, hot reload is off
   until it re-arms)
@@ -45,8 +48,9 @@ Implements the Viewer Protocol (DESIGN 7.2):
   learns why the display is not the file)
 - ``select {action: "pin" | "replace" | "unpin" | "clear", ...}``
   client -> runtime (3D deixis, DESIGN 7.2: ``pin``/``replace`` carry
-  ``output``, ``face``, optional ``instance`` and the clicked world
-  ``position`` — ``replace`` makes the new pin the sole selection in
+  ``output``, ``face``, optional ``instance`` and ``placement``, and
+  the clicked ``position`` in the unplaced output's frame —
+  ``replace`` makes the new pin the sole selection in
   one atomic mutation; ``unpin`` carries ``id``. Pins resolve against
   file state; failures answer the pointing client with
   ``asset_error``)
@@ -599,26 +603,20 @@ class MoraineServer:
         sc = ev.root
         if not overrides:
             self._file_eval = (self.asset_path, opened, ev)
-        # Bucket records serve from /preview/, persistent ones from
-        # /cache/ — one preview payload legitimately mixes both, since
-        # the clean upstream of a scrubbed subgraph stays persistent
-        # (DESIGN 4.5).
-        def _url(r: dict, field: str) -> str:
-            root = "preview" if r.get("bucket") else "cache"
-            return f"/{root}/{r[field]}"
-
         stats = {name: r["stats"] for name, r in results.items()}
         asset_payload = {
             "type": "asset_updated",
             "project": self.project,
             "outputs": {name: r["node_id"] for name, r in results.items()},
-            "glb_urls": {
-                name: _url(r, "glb_file")
-                for name, r in results.items()
-                if "glb_file" in r
-            },
+            # Bucket records serve from /preview/, persistent ones from
+            # /cache/ — one preview payload legitimately mixes both,
+            # since the clean upstream of a scrubbed subgraph stays
+            # persistent (DESIGN 4.5). A preview's hierarchy is the
+            # overlay's: a knob a parent reads moves it with no GLB
+            # changed.
+            **wire.drawn(results, sc.parents),
             "image_urls": {
-                name: _url(r, "png_file")
+                name: f"/{'preview' if r.get('bucket') else 'cache'}/{r['png_file']}"
                 for name, r in results.items()
                 if "png_file" in r
             },

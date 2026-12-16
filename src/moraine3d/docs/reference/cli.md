@@ -224,8 +224,9 @@ emissive parts, orientation, scale, instances.
 ### pins (CLI, the pointing channel)
 
 `moraine pins (list | add --output NAME (--select '{...}' | --face N)
-[--instance I] | clear [--id N]) [PROJECT] [--port N]` on the running
-server. `PROJECT` is the project the pins belong to (default the
+[--instance I] [--placement PATH] | clear [--id N]) [PROJECT]
+[--port N]` on the running server. `PROJECT` is the project the
+pins belong to (default the
 current directory's): while the viewer shows another, `list` is empty
 and names the displayed project, and `add` and `clear` are refused
 (`not_displayed`). From a workspace root with no `PROJECT` the
@@ -237,6 +238,15 @@ viewer; `pins list` returns each one resolved into your vocabulary
 click's world `position`) so you act on structure, never on a guess
 from a screenshot. A pin whose recorded `asset_hash` differs from the
 current report's predates your edits. Confirm before acting on it.
+A pin into an output parents hold (see *parents*) also carries
+`placement`, the path of the one placement pointed at
+(`wheel_fl/tire`). Its `position` is the spot where that placement
+stands, and its face fields stay the unplaced output's, the frame
+`tag` and `query` read. The output is built once, so an edit to it
+changes every placement: a change meant for the pointed one alone
+goes to its parent, or to an output of its own. `pins add` needs
+`--placement PATH` where the output has more than one
+(`missing_placement` lists them).
 Pins go both ways: `pins add` marks where *you* mean in the human's
 viewer. Pins are pointing gestures, not annotations: they die with
 the server, clear on a project switch, and fall off past the store's

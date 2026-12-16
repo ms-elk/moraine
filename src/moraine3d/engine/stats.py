@@ -69,7 +69,7 @@ def asset_rollup(
         }
         boxes = [
             box for n, s in meshes.items()
-            for box in _placed_boxes(s["bounds"], tree, n)
+            for box in placed_boxes(s["bounds"], tree, n)
         ]
         mins = [lo for lo, _ in boxes]
         maxs = [hi for _, hi in boxes]
@@ -93,7 +93,7 @@ def _axis_extreme(values, pick):
     return None if any(v is None for v in values) else pick(values)
 
 
-def _placed_boxes(bounds: dict, tree: Tree | None, name: str) -> list[tuple[list, list]]:
+def placed_boxes(bounds: dict, tree: Tree | None, name: str) -> list[tuple[list, list]]:
     """An output's box once for each placement, where the parents on
     its path put it. With no parent above it, the box as it is."""
     box = (bounds["min"], bounds["max"])

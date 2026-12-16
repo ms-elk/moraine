@@ -1,6 +1,7 @@
 // Moraine three.js viewer.
 // Speaks the Viewer Protocol (DESIGN 7.2) over WebSocket; renders cached
-// GLBs (PBR materials included); shows image-output previews;
+// GLBs (PBR materials included), placed by the message's hierarchy
+// where the asset declares parents; shows image-output previews;
 // auto-generates the parameter panel from param_schema and sends set_param;
 // shows the project picker from the workspace message and sends set_asset;
 // answers screenshot_request; places deixis pins with DCC selection
@@ -65,7 +66,25 @@ calibrateExposure(renderer);
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x23252a);
 
-const camera = new THREE.PerspectiveCamera(45, 1, 0.01, 1000);
+// Clip planes: the fixed pair while the asset's bounds end inside it,
+// and past that a far plane that holds them from where the camera
+// stands. A fixed far plane would cut an asset the camera was framed
+// on. The near plane never moves: a part far away must take nothing
+// from a close look, and how finely depth resolves at a distance is
+// the near plane's doing, hardly the far plane's.
+const CLIP_NEAR = 0.01;
+const CLIP_FAR = 1000;
+
+function fitClip(cam, box) {
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  const reach = cam.position.distanceTo(sphere.center) + sphere.radius;
+  const far = reach > CLIP_FAR ? reach * 1.01 : CLIP_FAR;
+  if (far === cam.far) return;
+  cam.far = far;
+  cam.updateProjectionMatrix();
+}
+
+const camera = new THREE.PerspectiveCamera(45, 1, CLIP_NEAR, CLIP_FAR);
 camera.position.set(2.5, 2, 3);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -286,6 +305,68 @@ scene.add(pinHighlights);
 
 const loader = new GLTFLoader();
 let framed = false;
+
+// What a message draws (DESIGN 7.2): each output's GLB scene, unplaced,
+// under the nodes of the message's `hierarchy` where it carries one
+// (`nodes`, flat, a parent holding its children by index, and the
+// `roots`) — a group per parent and the output's scene once for each
+// node that draws it, in the numbers the export writes, so the display
+// stands where the exported GLB does. The first node takes the loaded scene
+// and every further one a clone, which shares its geometry and
+// materials and keeps an instanced mesh instanced. Each drawn scene
+// carries its placement's path, the name a pin tells placements apart
+// by; without a hierarchy every output is a root of its own name.
+// Returns the roots and the drawn scenes by path text. No recursion:
+// the depth of a hierarchy is the author's.
+function assemble(scenes, hierarchy) {
+  const roots = [];
+  const placed = new Map();
+  const taken = new Set();
+  const draw = (name, path) => {
+    const scene = scenes.get(name);
+    if (!scene) return null;
+    const obj = taken.has(name) ? scene.clone() : scene;
+    taken.add(name);
+    obj.name = name;
+    obj.userData.placement = path;
+    placed.set(path.join('/'), obj);
+    return obj;
+  };
+  if (!hierarchy) {
+    for (const name of scenes.keys()) roots.push(draw(name, [name]));
+    return { roots, placed };
+  }
+  const { nodes } = hierarchy;
+  const stack = hierarchy.roots.map(i => [nodes[i], null, []]).reverse();
+  while (stack.length) {
+    const [node, above, path] = stack.pop();
+    let obj;
+    if (node.output !== undefined) {
+      obj = draw(node.output, [...path, node.output]);
+      if (!obj) continue;
+    } else {
+      obj = new THREE.Group();
+      obj.name = node.parent;
+      const here = [...path, node.parent];
+      const held = node.children || [];
+      for (let i = held.length - 1; i >= 0; i--) {
+        stack.push([nodes[held[i]], obj, here]);
+      }
+    }
+    // Stated every time: a clone starts from the scene it copies.
+    obj.position.fromArray(node.translation || [0, 0, 0]);
+    obj.quaternion.fromArray(node.rotation || [0, 0, 0, 1]);
+    if (above) above.add(obj); else roots.push(obj);
+  }
+  return { roots, placed };
+}
+
+// The displayed scenes by placement path, how many placements the
+// displayed asset has of each output, and the bounds of what is
+// displayed.
+let placedByPath = new Map();
+let placementCounts = new Map();
+let loadedBounds = new THREE.Box3();
 let lastAsset = null;
 let currentProject = null;
 
@@ -304,6 +385,7 @@ resize();
 
 renderer.setAnimationLoop(() => {
   controls.update();
+  fitClip(camera, loadedBounds);
   // Markers keep a constant screen size: unit geometry scaled by
   // camera distance every frame (scaleK carries the hover emphasis).
   for (const m of pinsGroup.children) {
@@ -401,19 +483,17 @@ let loadGen = 0;
 const LOAD_RETRY_MS = [1000, 3000, 8000];
 let loadRetry = null;
 
-async function loadOutputs(glbUrls, retry = null, attempt = 0) {
+async function loadOutputs(glbUrls, hierarchy, retry = null, attempt = 0) {
   // Generation guard: rapid edits can interleave loads, and without it a
   // slow older load finishing last would overwrite the newer asset.
   // Returns whether this load is still the current generation, so the
   // caller can gate everything else derived from the same message.
   const gen = ++loadGen;
   clearTimeout(loadRetry);
-  const next = [];
+  const scenes = new Map();
   try {
     for (const [name, url] of Object.entries(glbUrls)) {
-      const gltf = await loader.loadAsync(url);
-      gltf.scene.name = name;
-      next.push(gltf.scene);
+      scenes.set(name, (await loader.loadAsync(url)).scene);
     }
   } catch (err) {
     if (gen === loadGen) {
@@ -433,14 +513,21 @@ async function loadOutputs(glbUrls, retry = null, attempt = 0) {
   // life of the tab.
   disposeDeep(loaded);
   loaded.clear();
-  for (const obj of next) { markShadowCasters(obj); loaded.add(obj); }
-  fitRig(mainRig, assetBounds(), renderer);
+  const { roots, placed } = assemble(scenes, hierarchy);
+  for (const obj of roots) { markShadowCasters(obj); loaded.add(obj); }
+  placedByPath = placed;
+  placementCounts = new Map();
+  for (const obj of placed.values()) {
+    placementCounts.set(obj.name, (placementCounts.get(obj.name) || 0) + 1);
+  }
+  loadedBounds = assetBounds();
+  fitRig(mainRig, loadedBounds, renderer);
   // Loaded materials carry the last-evaluated factors: re-apply the live
   // factor-tier uniforms so a load never undoes an active scrub, and a
   // dropped overlay's file values land (the store mirrors the latest
   // schema; idempotent when the GLB already bakes them).
   applyStoredUniforms();
-  if (!framed && next.length) {
+  if (!framed && roots.length) {
     const center = frameCamera(camera, new THREE.Vector3(1, 0.8, 1), new THREE.Vector3(0, 1, 0));
     controls.target.copy(center);
     framed = true;
@@ -1250,18 +1337,32 @@ canvas.addEventListener('pointerup', (e) => {
     }
     return;
   }
-  // The output is the asset group's direct child the hit sits under
-  // (GLB scenes are named by output on load).
+  // The primitive is the drawn scene the hit sits under: one placement
+  // of one output (`assemble`), named by its path where parents hold
+  // the output.
   let obj = hit.object;
-  while (obj && obj.parent !== loaded) obj = obj.parent;
-  if (!obj || !obj.name) return;
+  while (obj && !obj.userData.placement) obj = obj.parent;
+  if (!obj) return;
+  const path = obj.userData.placement;
+  const output = path[path.length - 1];
+  const placement = path.length > 1 ? path.join('/') : null;
   const instance = hit.instanceId ?? null;
   const samePrim = (p) =>
-    p.output === obj.name && (p.instance ?? null) === instance;
+    p.output === output && (p.placement ?? null) === placement
+    && (p.instance ?? null) === instance;
+  // The spot goes out in the unplaced output's frame: the displayed
+  // placement comes off here, where a preview that moves a parent is
+  // known, and the server puts the file's placement on (DESIGN 7.2).
+  const spot = hit.point.clone();
+  if (placement !== null) {
+    obj.updateWorldMatrix(true, false);
+    spot.applyMatrix4(obj.matrixWorld.clone().invert());
+  }
   const clicked = {
-    output: obj.name, instance, face: hit.faceIndex,
-    position: [hit.point.x, hit.point.y, hit.point.z],
+    output, instance, face: hit.faceIndex,
+    position: [spot.x, spot.y, spot.z],
   };
+  if (placement !== null) clicked.placement = placement;
   const pinMsg = (action) => {
     const msg = { type: 'select', action, ...clicked };
     if (instance === null) delete msg.instance;
@@ -1322,8 +1423,11 @@ function selectAhead(keep, extra, answers = 1) {
   refreshPinVisuals();
 }
 
-function displayedMeshFor(output) {
-  const root = loaded.children.find(o => o.name === output);
+// The displayed mesh a pin points into: the scene drawn at its
+// placement's path, which is the output's name where no parent holds
+// it.
+function displayedMeshFor(p) {
+  const root = placedByPath.get(p.placement ?? p.output);
   if (!root) return null;
   let found = null;
   root.traverse(o => { if (!found && o.isMesh) found = o; });
@@ -1351,9 +1455,10 @@ function highlightMaterial() {
 // geometry every refresh — so markers and highlights follow
 // topology-stable parameter changes (this tab's own preview included).
 // Selection granularity is primitive-unit: a click pin highlights the
-// whole clicked primitive (the output, or that one copy of an
-// instanced output); a predicate pin highlights exactly its matched
-// polygons from the pins broadcast — the fine-grained tool. The record
+// whole clicked primitive (one placement of the output, or that one
+// copy of it where it is instanced); a predicate pin highlights
+// exactly its matched polygons from the pins broadcast — the
+// fine-grained tool. The record
 // itself stays the placement-time file-state resolution; whatever no
 // longer resolves (output gone, topology changed, an oversized matched
 // set) falls back to the recorded position with no highlight.
@@ -1363,8 +1468,9 @@ function pinSpot(p) {
     regionKey: null,
     buildHighlight: null,
   };
-  const mesh = displayedMeshFor(p.output);
+  const mesh = displayedMeshFor(p);
   if (!mesh) return fallback;
+  const prim = `${p.placement ?? p.output}|${p.instance ?? ''}`;
   const geom = mesh.geometry;
   const index = geom.index ? geom.index.array : null;
   const posAttr = geom.attributes.position;
@@ -1388,7 +1494,7 @@ function pinSpot(p) {
     if (p.faces.some((f) => f >= faceCount)) return fallback;
     // Keyed on the predicate itself: first-face + count is not an
     // identity — overlapping selections can tie on both and collide.
-    regionKey = `${p.output}|${p.instance ?? ''}|${JSON.stringify(p.predicate)}`;
+    regionKey = `${prim}|${JSON.stringify(p.predicate)}`;
     buildHighlight = () => {
       const flat = new Float32Array(p.faces.length * 9);
       let k = 0;
@@ -1410,7 +1516,7 @@ function pinSpot(p) {
   } else {
     // Click pin: the whole primitive, sharing the displayed geometry
     // (never disposed by the highlight teardown).
-    regionKey = `${p.output}|${p.instance ?? ''}|prim`;
+    regionKey = `${prim}|prim`;
     buildHighlight = () => {
       const h = new THREE.Mesh(geom, highlightMaterial());
       h.matrixAutoUpdate = false;
@@ -1578,8 +1684,18 @@ function renderPinList() {
     const label = document.createElement('span');
     label.className = 'label';
     const inst = p.instance == null ? '' : `[${p.instance}]`;
-    label.textContent = `${p.output}${inst}`;
+    label.textContent = `${p.placement ?? p.output}${inst}`;
     row.append(label);
+    // One placement of several: the edit that changes this one changes
+    // them all, so the row says how many the displayed asset has.
+    const count = placementCounts.get(p.output) || 0;
+    if (p.placement && count > 1) {
+      const placed = document.createElement('span');
+      placed.className = 'placed';
+      placed.textContent = `of ${count}`;
+      placed.title = `one of ${count} placements of '${p.output}'`;
+      row.append(placed);
+    }
     if (pinsAssetHash && p.asset_hash !== pinsAssetHash) {
       const stale = document.createElement('span');
       stale.className = 'stale';
@@ -1726,8 +1842,11 @@ function disposeDeep(root) {
 // WebGL contexts, and churning them would eventually evict the
 // interactive view's.
 let shotRenderer = null;
+// The reading of `screenshot_request` this client renders by, stated
+// on every result (DESIGN 7.2).
+const SCREENSHOT_PROTOCOL = 2;
 
-async function takeScreenshot({ glb_urls, camera: pose, size }) {
+async function takeScreenshot({ glb_urls, hierarchy, camera: pose, size }) {
   const [w, h] = size;
   if (!shotRenderer) {
     shotRenderer = new THREE.WebGLRenderer({
@@ -1746,18 +1865,22 @@ async function takeScreenshot({ glb_urls, camera: pose, size }) {
   const parts = new THREE.Group();
   shot.add(parts);
   try {
+    const scenes = new Map();
     for (const [name, url] of Object.entries(glb_urls)) {
-      const gltf = await loader.loadAsync(url);
-      gltf.scene.name = name;
-      markShadowCasters(gltf.scene);
-      parts.add(gltf.scene);
+      scenes.set(name, (await loader.loadAsync(url)).scene);
     }
-    fitRig(rig, assetBounds(parts), shotRenderer);
-    const cam = new THREE.PerspectiveCamera(pose.fov, w / h, 0.01, 1000);
+    for (const obj of assemble(scenes, hierarchy).roots) {
+      markShadowCasters(obj);
+      parts.add(obj);
+    }
+    const bounds = assetBounds(parts);
+    fitRig(rig, bounds, shotRenderer);
+    const cam = new THREE.PerspectiveCamera(pose.fov, w / h, CLIP_NEAR, CLIP_FAR);
     cam.position.set(...pose.position);
     cam.up.set(...pose.up);
     cam.lookAt(new THREE.Vector3(...pose.target));
     cam.updateProjectionMatrix();
+    fitClip(cam, bounds);
 
     shotRenderer.setSize(w, h, false);
     shotRenderer.render(shot, cam);
@@ -1868,11 +1991,13 @@ function connect() {
       // Everything derived from this message rides the same generation
       // gate: a stale load must not repaint the image strip or hud either.
       const show = async (attempt) => {
-        if (await loadOutputs(msg.glb_urls, show, attempt)) {
+        if (await loadOutputs(msg.glb_urls, msg.hierarchy, show, attempt)) {
           renderImages(msg.image_urls);
           // The displayed geometry changed: re-derive marker and
-          // highlight placement so pins follow the new shape.
+          // highlight placement so pins follow the new shape, and the
+          // list's placement counts with them.
           refreshPinVisuals();
+          renderPinList();
           // The display is the file again: only a load that lands at
           // the current generation may retract a standing error — an
           // error that arrived mid-load bumped the generation, so the
@@ -2019,14 +2144,16 @@ function connect() {
       listenDead = false;
       setHud();
     } else if (msg.type === 'screenshot_request') {
-      // Echo the protocol stamp: the server refuses results from clients
-      // that predate the request shape (a reload fixes those tabs).
+      // State this client's own stamp, never one read off the request:
+      // the server refuses results from clients that predate the
+      // request shape (a reload fixes those tabs).
+      const stamp = { request_id: msg.request_id, protocol: SCREENSHOT_PROTOCOL };
       try {
         const png = await takeScreenshot(msg);
-        send({ type: 'screenshot_result', request_id: msg.request_id, protocol: msg.protocol, png });
+        send({ type: 'screenshot_result', ...stamp, png });
       } catch (err) {
         send({
-          type: 'screenshot_result', request_id: msg.request_id, protocol: msg.protocol,
+          type: 'screenshot_result', ...stamp,
           error: String((err && err.message) || err),
         });
       }

@@ -12,6 +12,7 @@ from aiohttp import web
 
 from ..core import asset as asset_mod
 from ..core import predicates
+from ..core.placement import Tree, path_text
 from ..core.sites import where
 from ..engine.evaluator import Evaluation
 from ..errors import MoraineError
@@ -22,6 +23,42 @@ from . import wire
 # Deixis pin cap (DESIGN 7.2): pins are a gesture stream, not storage —
 # the oldest is evicted FIFO rather than erroring at the cap.
 _PINS_MAX = 16
+
+
+def pointed_placement(parents, output: str, placement) -> tuple:
+    """The placement of ``output`` a pin points into (DESIGN 7.2), as
+    ``(path, matrix)``: the path text the record carries and the matrix
+    that moves the unplaced output there. ``(None, None)`` for an
+    output no parent holds, whose record carries no path. ``placement``
+    is the path the pointer gave, required where parents hold the
+    output more than once: a frame is never guessed."""
+    if placement is not None and not isinstance(placement, str):
+        raise MoraineError(
+            "pin_invalid",
+            "pin 'placement' must be a placement's path, a string such as "
+            "'wheel_fl/tire'",
+        )
+    found = {
+        path_text(p.path): p for p in Tree(parents, [output]).placements
+    }
+    if placement is None:
+        if len(found) > 1:
+            raise MoraineError(
+                "missing_placement",
+                f"output '{output}' is placed {len(found)} times; add the "
+                f"placement, one of {sorted(found)} - a frame is never guessed",
+            )
+        (placement,) = found
+    elif placement not in found:
+        raise MoraineError(
+            "bad_placement",
+            f"output '{output}' has no placement '{placement}'; its "
+            f"placements: {sorted(found)}",
+        )
+    pointed = found[placement]
+    if len(pointed.path) == 1:
+        return None, None
+    return placement, pointed.matrix()
 
 
 class PinBoard:
@@ -58,6 +95,7 @@ class PinBoard:
         *,
         face=None,
         instance=None,
+        placement=None,
         predicate=None,
         position=None,
         source: str,
@@ -93,16 +131,20 @@ class PinBoard:
             # unknown_output lists the roster
             rec = ev.records(only=output)[output]
             subject = f"output '{output}'"
+            path, matrix = pointed_placement(sc.parents, output, placement)
             if predicate is not None:
                 predicates.validate_predicate(predicate, where="pin")
                 resolved = predicates.resolve_predicate_pin(
-                    rec.value(), predicate, instance, subject=subject
+                    rec.value(), predicate, instance, subject=subject,
+                    placement=matrix,
                 )
             else:
                 resolved = predicates.resolve_pin(
                     rec.value(), face, instance, subject=subject,
-                    position=position,
+                    position=position, placement=matrix,
                 )
+            if path is not None:
+                resolved = {"placement": path, **resolved}
             # Framed over the full watched set — the same file-set
             # framing as the reload stamp — so the pin's hash is
             # comparable to the server revision: hashing only the pinned
@@ -183,6 +225,7 @@ class PinBoard:
                 pin = await self.add(
                     output,
                     face=data.get("face"), instance=data.get("instance"),
+                    placement=data.get("placement"),
                     position=data.get("position"), source="viewer",
                 )
             except Exception as exc:
@@ -295,6 +338,7 @@ class PinBoard:
             pin = await self.add(
                 output,
                 face=body.get("face"), instance=body.get("instance"),
+                placement=body.get("placement"),
                 predicate=body.get("predicate"), source="api",
             )
         except Exception as exc:

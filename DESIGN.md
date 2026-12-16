@@ -2971,7 +2971,8 @@ project the result is empty, naming the displayed project, and
 `add`/`clear` are refused (`not_displayed`, §7.2).
 `add --output NAME --select '{...}'` places a pin by predicate (P6),
 or `--face N` by face index, `--instance I` where the output is
-instanced. `clear [--id N]` removes one or all. Resolution rules,
+instanced, `--placement PATH` where parents hold it more than once.
+`clear [--id N]` removes one or all. Resolution rules,
 record shape, and lifetime are the §7.2 contract. The report is the
 resolved record itself, so a placement is its own verification.
 
@@ -3224,6 +3225,12 @@ reading as the whole asset. Image outputs stay out of the line by the
 rule that keeps them out of `parts`. The thumbnail strip is their
 surface.
 
+**Placements.** The viewer draws an output once for each placement
+(§4.1): a group for each parent of the message's `hierarchy` (§7.2)
+and, under it, the output's GLB, loaded once. A further placement
+shares the first's geometry and materials, and an instanced output
+stays instanced under each.
+
 **Timeline panel.** Renders the active project's slice of the
 `timeline` payload (§7.2) under one rule: it shows only what the
 co-present human can act on, so analysis quantities (wall time,
@@ -3244,11 +3251,11 @@ records). The highlight is derived from the *displayed* geometry on
 every refresh, so it follows topology-stable parameter changes, the
 tab's own preview included, and it occludes like asset content so a
 pointing gesture reads in context. Click selection is primitive-unit:
-a click pin highlights the whole clicked primitive (the output, or
-that one copy of an instanced output), while the record still carries
-the exact face and spot. A predicate pin highlights exactly its
-matched polygons, the fine-grained selection tool in the agent's own
-vocabulary. Gestures follow the DCC selection convention: a plain
+a click pin highlights the whole clicked primitive (one placement of
+the output, or that one copy of it where it is instanced), while the
+record still carries the exact face and spot. A predicate pin
+highlights exactly its matched polygons, the fine-grained selection
+tool in the agent's own vocabulary. Gestures follow the DCC selection convention: a plain
 click makes the clicked primitive the sole selection, a background
 click clears, and shift-click adds or removes one primitive (these
 gestures and `pins clear` own removal; the list carries no delete
@@ -3260,10 +3267,14 @@ highlight can never be mistaken for a material tint. Identical
 targets draw once at one opacity, and a marker sphere appears only
 for a pin the highlight cannot show (output gone, topology changed,
 oversized matched set). Which pin is which is the list's job: rows
-name the primitive (`output[copy]`) with the id trailing (the agent's
+name the primitive (the placement's path, with the copy where there
+is one: `wheel_fl/tire`, `legs[0]`) with the id trailing (the agent's
 currency for `unpin`), never the clicked triangle's tag membership,
-which would come and go with the click. The list carries the stale
-badges and jump-to-pin, and hovering a row singles its pin out.
+which would come and go with the click. A row of an output placed
+more than once says how many placements the displayed asset has of
+it, since the edit that changes the pointed one changes them all.
+The list carries the stale badges and jump-to-pin, and hovering a
+row singles its pin out.
 
 ### 7.2 Viewer Protocol (first-class contract)
 
@@ -3288,8 +3299,22 @@ reads as the file winning. (A `preview_active` flag on shared state
 was rejected: with the overlay client-local there is nothing to
 flag.)
 
-- `asset_updated {project, outputs, glb_urls, image_urls, stats, asset}`
-  — runtime → client after re-eval. `image_urls`: image-valued outputs
+- `asset_updated {project, outputs, glb_urls, hierarchy?, image_urls,
+  stats, asset}`
+  — runtime → client after re-eval. `glb_urls` holds each mesh
+  output's GLB, the output in its unplaced form (§4.1). `hierarchy`,
+  carried where the asset declares parents, places them. It is
+  `{nodes, roots}`, the nodes the export writes (§9.1) under the
+  indices it writes them at: a parent as `{parent, translation?,
+  rotation?, children?}`, holding its children by index, and an
+  output's node as `{output, translation?}`, each key present where
+  the export writes it and with the export's number (`rotation` a
+  unit quaternion, xyzw), both from one derivation, so a display
+  stands where the exported GLB does. The list is flat, so no depth
+  of the tree meets a limit on nesting. The client composes the placements, so the runtime evaluates
+  and caches an output once however often it is placed, and a
+  preview that moves a parent alone changes the hierarchy and no
+  GLB. `image_urls`: image-valued outputs
   get cached sRGB preview PNGs instead of GLBs. `project`, the active
   project's directory name, is the `select` seam, naming the asset a pin
   belongs to. `stats` is per output and `asset` the rollup `moraine
@@ -3331,7 +3356,8 @@ flag.)
   whole keyword of an operator call the top level makes once. A use
   inside a function or a loop is `build`, as are a value the param
   holds in another number type, one passed on in a reference's
-  `overrides` (§4.6), and one a threshold follows (`mo.param_value`,
+  `overrides` (§4.6), one a parent places by (§4.1), which reaches
+  no node, and one a threshold follows (`mo.param_value`,
   §4.8), which is read in a second place. An asset file the reading
   cannot take is `build`
   throughout and named under `unread` in the build's report. `direct`
@@ -3524,9 +3550,10 @@ flag.)
   connection: no evaluation, no cache write, no broadcast, no new
   revision, the drop announced as a reload's is. An empty overlay is
   refused as for accept.
-- `screenshot_request {request_id, protocol, glb_urls, camera, size}` —
-  runtime → client — and `screenshot_result {request_id, protocol, png |
-  error}` — client → runtime. The dedicated render session:
+- `screenshot_request {request_id, glb_urls, hierarchy?, camera,
+  size}` — runtime → client — and `screenshot_result {request_id,
+  protocol, png | error}` — client → runtime. The dedicated render
+  session:
   the runtime evaluates the file's current state of the project the
   request addresses, or the values `screenshot --param` offers (§6),
   never a client's overlay. The target is a roster name, the
@@ -3534,7 +3561,8 @@ flag.)
   foreign name (`not_served`). So with several sessions sharing one
   server and one tab, each shoots its own asset and the human's picker
   stays the human's. It resolves the camera server-side and sends the
-  GLB urls (`/cache/`, or `/preview/` under `--param`) plus a
+  GLB urls (`/cache/`, or `/preview/` under `--param`) with the
+  `hierarchy` that places them, as `asset_updated` carries it, plus a
   renderer-neutral pose `camera {position, target, up, fov}`
   (cartesian meters, vertical fov in degrees),
   consumable by a rasterizer or a path tracer with no client-side
@@ -3542,9 +3570,12 @@ flag.)
   (assets + the §7.1 lighting rig, environment map and ground plate
   included; grid, axes, and pin helpers stay out of a shot) and
   answers with base64 PNG, or `error` with the reason
-  (fetch/parse failures report instead of timing out). `protocol` is a
-  version stamp echoed back. A result without the current stamp comes
-  from a pre-upgrade tab and is ignored, not resolved, so a current
+  (fetch/parse failures report instead of timing out). `protocol` is
+  the client's own version stamp, the reading of the request it
+  renders by. The request carries none, since a client that echoed
+  one would pass as current whatever it drew. A result without the
+  current stamp comes from a pre-upgrade tab and is ignored, not
+  resolved, so a current
   client can still answer within the timeout. Only when nobody current
   answers does the failure report `stale_client`. The CLI guards the
   other direction: a 200 response that is not the `{meta, png}` envelope
@@ -3554,7 +3585,13 @@ flag.)
   (azimuth/elevation/distance/target).
   Azimuth 0 looks from +Z (front), 90 from +X (right), elevation 0
   horizontal, +90 top — right-handed +Y-up per §4.3. Auto-fit frames the
-  union AABB's bounding sphere (fov 45°, slack 1.35). The free camera
+  union AABB's bounding sphere (fov 45°, slack 1.35), an output's box
+  taken once for each placement, where its parents put it (the boxes
+  of `asset.bounds`, §6). The pose carries no clip planes: the client
+  moves its far plane out to hold the asset from where the camera
+  stands, in a shot and in the live view, so no framing cuts what it
+  frames, and leaves its near plane alone, so a part far away takes
+  nothing from a close look. The free camera
   closes the interior-acceptance gap fixed views cannot.
 - `watch_dead {error}` — runtime → client, sticky, replayed on every
   later connect: the file watch itself died (watch root deleted, OS
@@ -3600,9 +3637,16 @@ flag.)
   carry the count when non-zero.
 - `select {action: "pin" | "replace" | "unpin" | "clear", ...}` — client
   → runtime; 3D deixis, the explicit pointing channel (§8.3). `pin` and
-  `replace` carry `{output, face, instance?, position}` from the click's
-  raycast (the copy index is required on an instanced output — a frame
-  is never guessed). `replace` makes the new pin the sole selection as
+  `replace` carry `{output, face, instance?, placement?, position}`
+  from the click's raycast. `position` is the clicked spot in the
+  unplaced output's frame: the client takes off the placement it
+  displays, which under a preview that moves a parent only it knows,
+  and the runtime puts the file state's on. A frame is never guessed: the copy index
+  is required on an instanced output, and `placement`, the path of
+  the placement pointed into (§4.1), where parents hold the output
+  more than once (`missing_placement`). A path that is not one of
+  the output's is `bad_placement`, and both name its placements.
+  `replace` makes the new pin the sole selection as
   one atomic mutation (one broadcast; the store is cleared only after a
   successful resolution, so the gesture cannot race a concurrent pin
   writer into spurious errors). A plain click on a primitive that is
@@ -3610,19 +3654,24 @@ flag.)
   one by one. `unpin` carries `{id}`. The runtime
   resolves the pin against the file-state evaluation the last reload
   holds (an evidence channel, so no overlay and no build stands
-  between the click and the record) into `{id, output, node_id,
-  instance, face, groups,
+  between the click and the record) into `{id, output, placement?,
+  node_id, instance, face, groups,
   face_center, face_normal, area, position, bary, source, asset_hash,
   t}`: the face's tag-group membership plus its predicate-vocabulary
   fields, local to the prototype's frame, with the revision it was
   resolved against (framed over the full watched file set, so the hash
-  is comparable to the server revision). `bary` (the click's barycentric
+  is comparable to the server revision). `placement` is carried where
+  a parent holds the output. The face fields are then the unplaced
+  output's, the frame `tag` and `query` read, and `position` is where
+  the placement stands: the copy's transform applied, then the
+  placement's matrix. `bary` (the click's barycentric
   coordinates, clamped into the triangle) lets a client re-derive the
   pointed spot on whatever shape the face currently has, and `position`
   is that point re-expressed on the file-state face. The agent's HTTP
   surface (`/api/pins`, §6) accepts the same face form and a predicate
-  form `{output, predicate, instance?}` resolved to the matched faces'
-  area-weighted centroid with the selection summary on the record (an
+  form `{output, predicate, instance?, placement?}` resolved to the
+  matched faces' area-weighted centroid, placed as a click's spot
+  is, with the selection summary on the record (an
   empty match is the standard `empty_selection` error), and answers for
   the displayed project only (a read of another roster project is
   empty and names the displayed one, and a mutation is refused,

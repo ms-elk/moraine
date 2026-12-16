@@ -34,11 +34,15 @@ from . import wire
 # /cache/ serving proceeds concurrently with this await).
 SCREENSHOT_TIMEOUT_S = 30.0
 
-# Version stamp on screenshot_request, echoed in screenshot_result: a tab
-# still running a pre-upgrade client would answer with its own shared
-# asset — the echo lets the server refuse that instead of returning a
-# stale shot with clean-looking provenance.
-_SCREENSHOT_PROTOCOL = 1
+# The version a screenshot_result must state, which the client holds as
+# its own constant: a tab still running a pre-upgrade client would
+# answer in its own reading of the request, and stating lets the server
+# refuse that instead of returning a wrong shot with clean-looking
+# provenance. The request carries no stamp, since a client that echoed
+# one would pass as current whatever it drew. 2: the request carries
+# the hierarchy that places the GLBs, which an earlier client would
+# draw unplaced.
+_SCREENSHOT_PROTOCOL = 2
 
 _SCREENSHOT_MAX_DIM = 4096
 
@@ -61,7 +65,7 @@ class Screenshots:
     def __init__(self, server) -> None:
         self.server = server
         self.pending: dict[str, asyncio.Future] = {}
-        # Request ids that received a reply without the protocol echo (a
+        # Request ids that received a reply without the current stamp (a
         # pre-upgrade tab): remembered so the timeout path can name the
         # real problem instead of "viewer did not respond".
         self.stale: set[str] = set()
@@ -77,8 +81,8 @@ class Screenshots:
         if fut is None or fut.done():
             return
         if data.get("protocol") != _SCREENSHOT_PROTOCOL:
-            # A tab loaded before an upgrade answers the new request with
-            # its own shared asset — exactly the stale shot this channel
+            # A tab loaded before an upgrade answers the new request in
+            # its own reading — exactly the wrong shot this channel
             # exists to rule out. Ignore it (do not resolve) so a current
             # client can still win within the timeout; the waiter reports
             # stale_client only if nobody current answers.
@@ -127,7 +131,9 @@ class Screenshots:
             return order
         try:
             async with server._offloop_eval_gate:
-                results, asset_hash = await asyncio.to_thread(self._file_state, order)
+                results, parents, asset_hash = await asyncio.to_thread(
+                    self._file_state, order
+                )
         except Exception as e:
             # Never serve stale pixels on failure: the error is the
             # response (same wrapping rationale as _reload_and_broadcast).
@@ -135,8 +141,10 @@ class Screenshots:
             return wire.refusal(wire.as_error(e, "screenshot evaluation"), 500)
         await server._maybe_evict()
         stats = {name: r["stats"] for name, r in results.items()}
-        cam = camera_mod.resolve(**order.cam_args, bounds=camera_mod.asset_bounds(stats))
-        png_b64 = await self._render(results, cam, order.size)
+        cam = camera_mod.resolve(
+            **order.cam_args, bounds=camera_mod.asset_bounds(stats, parents),
+        )
+        png_b64 = await self._render(wire.drawn(results, parents), cam, order.size)
         if isinstance(png_b64, web.Response):
             return png_b64
         meta = self._meta(order, cam, asset_hash)
@@ -229,10 +237,11 @@ class Screenshots:
             ), 503)
         return _Order(size, cam_args, asset_path, project, params)
 
-    def _file_state(self, order: _Order) -> tuple[dict, str]:
-        # File-state pass plus its revision stamp, off the loop: a
-        # cold-cache evaluation here would otherwise stall every
-        # WebSocket send and the watch broadcast for its duration.
+    def _file_state(self, order: _Order) -> tuple[dict, dict | None, str]:
+        # File-state pass, the parents that place its outputs, and its
+        # revision stamp, off the loop: a cold-cache evaluation here
+        # would otherwise stall every WebSocket send and the watch
+        # broadcast for its duration.
         server = self.server
         asset_path, params = order.asset_path, order.params
         if params:
@@ -244,13 +253,14 @@ class Screenshots:
             )
         else:
             results, ev, opened = server._evaluate_results(asset_path=asset_path)
-        return results, opened.revision_hash(
+        return results, opened.asset.parents, opened.revision_hash(
             ev.asset_files, root=server.watch_root, also={asset_path},
         )
 
-    async def _render(self, results: dict, cam: dict, size: list) -> str | web.Response:
-        """The viewer's render of ``results`` from ``cam``, as base64
-        PNG, or the refusal where no current tab delivers one."""
+    async def _render(self, drawn: dict, cam: dict, size: list) -> str | web.Response:
+        """The viewer's render of ``drawn`` (``wire.drawn``: the GLBs
+        and what places them) from ``cam``, as base64 PNG, or the
+        refusal where no current tab delivers one."""
         request_id = uuid.uuid4().hex
         fut: asyncio.Future = asyncio.get_event_loop().create_future()
         self.pending[request_id] = fut
@@ -258,12 +268,7 @@ class Screenshots:
             {
                 "type": "screenshot_request",
                 "request_id": request_id,
-                "protocol": _SCREENSHOT_PROTOCOL,
-                "glb_urls": {
-                    name: f"/{'preview' if r.get('bucket') else 'cache'}/{r['glb_file']}"
-                    for name, r in results.items()
-                    if "glb_file" in r
-                },
+                **drawn,
                 "camera": {k: cam[k] for k in ("position", "target", "up", "fov")},
                 "size": size,
             }

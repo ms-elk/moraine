@@ -306,6 +306,17 @@ def _instance_frame(value, instance, *, subject: str):
     return np.asarray(value.transforms[instance], dtype=np.float64), copies
 
 
+def _placed_frame(matrix, placement):
+    """The frame of a copy, or of a plain mesh, where a parent places
+    the output (DESIGN 4.1): ``placement`` is the placement's matrix,
+    which moves the output with its copies, None for an output no
+    parent holds."""
+    if placement is None:
+        return matrix
+    placement = np.asarray(placement, dtype=np.float64)
+    return placement if matrix is None else placement @ matrix
+
+
 def resolve_face_group(value, name, instance, *, subject: str) -> TaggedFaces:
     """The one resolver of "this tag on this value, this copy" shared by
     ``place``, ``mate``, and the ``mated`` assertion: tags ride the
@@ -343,20 +354,24 @@ def resolve_face_group(value, name, instance, *, subject: str) -> TaggedFaces:
 PIN_FACES_MAX = 20000
 
 
-def resolve_predicate_pin(value, pred, instance, *, subject: str) -> dict:
+def resolve_predicate_pin(
+    value, pred, instance, *, subject: str, placement=None,
+) -> dict:
     """Resolve a predicate into a pin (DESIGN 7.2): ``position`` is the
     area-weighted centroid of the matched faces, placed in world space
-    when instanced, and the record carries the compact selection
-    summary plus ``faces`` — the matched face indices, for display
-    clients to highlight (omitted past ``PIN_FACES_MAX``). An empty
-    match is the standard ``empty_selection`` error — a pin is never a
-    silent pick. Kind and copy-index failures reuse the
-    ``FaceGroupError`` codes."""
+    (the chosen copy's transform when instanced, then ``placement``,
+    the matrix of the placement pointed into), and the record carries
+    the compact selection summary plus ``faces`` — the matched face
+    indices, for display clients to highlight (omitted past
+    ``PIN_FACES_MAX``). An empty match is the standard
+    ``empty_selection`` error — a pin is never a silent pick. Kind and
+    copy-index failures reuse the ``FaceGroupError`` codes."""
     if isinstance(value, Image):
         raise FaceGroupError(
             "image", f"{subject} is an image (texture); pins live on geometry"
         )
     matrix, copies = _instance_frame(value, instance, subject=subject)
+    matrix = _placed_frame(matrix, placement)
     proto = proto_of(value)
     mask = evaluate_predicate(proto, pred)
     check_cardinality(int(mask.sum()), "one_or_more", pred, where=subject)
@@ -383,27 +398,36 @@ def resolve_predicate_pin(value, pred, instance, *, subject: str) -> dict:
     return out
 
 
-def resolve_pin(value, face, instance, *, subject: str, position=None) -> dict:
+def resolve_pin(
+    value, face, instance, *, subject: str, position=None, placement=None,
+) -> dict:
     """Resolve a pointed-at face into structural vocabulary (a pin,
     DESIGN 7.2): the face's tag-group membership plus its
     predicate-vocabulary fields. ``face_center`` and ``face_normal``
     are in the prototype's local frame — the frame ``tag`` and
     ``query`` read — while ``position`` is the face centroid placed in
-    world space (the chosen copy's transform applied when instanced).
-    A world-space click ``position``, when given, additionally yields
-    ``bary`` — the click's barycentric coordinates in the face, clamped
-    into the triangle — and the reported ``position`` becomes the bary
-    point re-expressed on this (file-state) face: the click may have
-    been cast against a client's preview shape, and the record must
-    name a point on the geometry it describes, never the preview's
-    (DESIGN 7.2 — a preview overlay never skews the record). Kind,
+    world space: the chosen copy's transform applied when instanced,
+    then ``placement``, the matrix of the placement pointed into
+    where a parent holds the output (DESIGN 4.1).
+    A click ``position``, when given, is the clicked spot in the frame
+    of the unplaced output, the placement the client displays taken
+    off: the client may display a preview that moves a parent, and
+    only it knows where. It additionally yields ``bary`` — the click's
+    barycentric coordinates in the face, clamped into the triangle —
+    and the reported ``position`` becomes the bary point re-expressed
+    on this (file-state) face, where the file state places it: the
+    click may have been cast against a client's preview shape, and the
+    record must name a point on the geometry it describes, never the
+    preview's (DESIGN 7.2 — a preview overlay never skews the
+    record). Kind,
     copy-index and face-range failures reuse the ``FaceGroupError``
     codes."""
     if isinstance(value, Image):
         raise FaceGroupError(
             "image", f"{subject} is an image (texture); pins live on geometry"
         )
-    matrix, copies = _instance_frame(value, instance, subject=subject)
+    copy, copies = _instance_frame(value, instance, subject=subject)
+    matrix = _placed_frame(copy, placement)
     proto = proto_of(value)
     n = len(proto.faces)
     if not isinstance(face, int) or isinstance(face, bool) or face < 0 or face >= n:
@@ -438,9 +462,10 @@ def resolve_pin(value, face, instance, *, subject: str, position=None) -> dict:
             proto.faces.astype(np.int64)[face]
         ]
         p = np.asarray(position, dtype=np.float64)
-        if matrix is not None:
-            # The click is world-space; the triangle is prototype-local.
-            p = (np.linalg.inv(matrix) @ np.append(p, 1.0))[:3]
+        if copy is not None:
+            # The click is in the unplaced output's frame; the triangle
+            # is prototype-local, under the copy's transform.
+            p = (np.linalg.inv(copy) @ np.append(p, 1.0))[:3]
         bary = _barycentric(tri, p)
         out["bary"] = stat_vec(bary)
         spot = bary @ tri

@@ -832,6 +832,8 @@ def _cmd_pins_add(args) -> int:
         body["face"] = args.face
     if args.instance is not None:
         body["instance"] = args.instance
+    if args.placement is not None:
+        body["placement"] = args.placement
     report = client.pins_request(
         args.port, "POST", _addressed_project(args.project), body=body,
     )
@@ -1515,6 +1517,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="face index on the output")
     pp.add_argument("--instance", type=int, default=None,
                     help="copy index where the output is instanced")
+    pp.add_argument("--placement", default=None, metavar="PATH",
+                    help="the placement's path (wheel_fl/tire) where parents "
+                         "hold the output more than once")
     pp.add_argument("--port", type=int, default=DEFAULT_PORT, help=server_port_help)
     pp.set_defaults(fn=_cmd_pins_add)
     pp = pps.add_parser("clear", help="remove one pin (--id) or all")

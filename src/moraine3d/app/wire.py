@@ -10,6 +10,8 @@ import urllib.parse
 
 from aiohttp import web
 
+from ..core import glb as glb_mod
+from ..core.placement import Tree
 from ..errors import MoraineError
 
 # The server is a local single-user contract (DESIGN 7.2): it binds to
@@ -19,6 +21,25 @@ from ..errors import MoraineError
 # another program's page and is refused like any foreign host.
 # Non-browser clients (CLI, tools) send no Origin.
 _ALLOWED_ORIGIN_HOSTS = ("127.0.0.1", "localhost", "::1")
+
+
+def drawn(results: dict, parents: dict | None) -> dict:
+    """What a display client draws of an evaluation's ``results``
+    (DESIGN 7.2): ``glb_urls``, each mesh output's GLB in its unplaced
+    form, and, where the asset declares ``parents``, the ``hierarchy``
+    that places them, in the numbers the export writes (DESIGN 9.1). A
+    record in the ephemeral bucket serves from ``/preview/``."""
+    urls = {
+        name: f"/{'preview' if r.get('bucket') else 'cache'}/{r['glb_file']}"
+        for name, r in results.items()
+        if "glb_file" in r
+    }
+    if not parents:
+        return {"glb_urls": urls}
+    return {
+        "glb_urls": urls,
+        "hierarchy": glb_mod.hierarchy(Tree(parents, urls).nodes()),
+    }
 
 
 def log(event: str, **fields) -> None:

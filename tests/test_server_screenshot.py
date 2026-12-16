@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from conftest import SRC_ROOT
+from moraine3d.app import screenshot as screenshot_mod
 from moraine3d.app import session as session_mod
 from moraine3d.app.server import ClientState, MoraineServer
 from support.servers import (
@@ -77,7 +78,7 @@ def _shoot(server, body, monkeypatch, *, reply_extra=None):
             reply = {
                 "type": "screenshot_result",
                 "request_id": req["request_id"],
-                "protocol": req["protocol"],
+                "protocol": screenshot_mod._SCREENSHOT_PROTOCOL,
                 "png": _PNG_B64,
             }
             reply.update(reply_extra or {})
@@ -146,7 +147,6 @@ def test_screenshot_request_carries_camera_urls_and_meta(tmp_path, monkeypatch):
         server, {"view": "front", "size": [64, 64]}, monkeypatch
     )
     assert status == 200
-    assert req["protocol"] == 1
     assert set(req["camera"]) == {"position", "target", "up", "fov"}
     assert req["glb_urls"] and all(
         u.startswith("/cache/") and u.endswith(".glb") for u in req["glb_urls"].values()
@@ -225,10 +225,13 @@ def test_screenshot_client_error_reported(tmp_path, monkeypatch):
 
 
 def test_screenshot_stale_result_ignored_current_client_wins(tmp_path, monkeypatch):
-    """A result without the protocol echo comes from a pre-upgrade tab
-    rendering its own shared asset — ignored, not resolved, so a current
-    client's later reply still wins the request (DESIGN 7.2): one stale
-    tab must not starve the screenshot channel."""
+    """A result without the current stamp comes from a pre-upgrade tab
+    rendering in its own reading of the request — ignored, not
+    resolved, so a current client's later reply still wins the request
+    (DESIGN 7.2): one stale tab must not starve the screenshot channel.
+    The stamp is the client's own statement: an earlier client, which
+    answered with whatever stamp the request carried, finds none to
+    answer with."""
     monkeypatch.setenv("MORAINE_CACHE_DIR", str(tmp_path / "cache"))
     server = _server(tmp_path)
     sent = _capture_broadcasts(server, monkeypatch)
@@ -239,14 +242,16 @@ def test_screenshot_stale_result_ignored_current_client_wins(tmp_path, monkeypat
         while not server.shots.pending and not task.done():
             await asyncio.sleep(0)
         req = next(m for m in sent if m["type"] == "screenshot_request")
+        assert "protocol" not in req
         stale = {
             "type": "screenshot_result",
             "request_id": req["request_id"],
-            "png": _PNG_B64,  # no protocol echo: pre-upgrade client
+            "png": _PNG_B64,  # no stamp: a client that echoed the request's
         }
-        server.shots.deliver(stale)
-        assert server.shots.pending  # still waiting, not resolved
-        good = {**stale, "protocol": req["protocol"]}
+        for old in (stale, {**stale, "protocol": 1}):
+            server.shots.deliver(old)
+            assert server.shots.pending  # still waiting, not resolved
+        good = {**stale, "protocol": screenshot_mod._SCREENSHOT_PROTOCOL}
         server.shots.deliver(good)
         resp = await task
         return resp.status, json.loads(resp.body)
@@ -475,17 +480,15 @@ def _png_values(png: bytes) -> int:
     return len(set(zlib.decompress(data)))
 
 
-def test_a_headless_browser_tab_shoots(tmp_path):
-    """DESIGN 7.1: a headless browser tab is a client like any other,
-    and it is how a host with no display shoots."""
+def headless_shot(tmp_path, project: Path, body: dict) -> bytes:
+    """The PNG a headless browser tab shoots of a served ``project``
+    for the screenshot request ``body``. Skips where the machine has no
+    browser, and fails there on a CI runner."""
     browser = _browser()
     if browser is None:
         if os.environ.get("CI"):
             pytest.fail("no Chrome or Chromium on a CI runner")
         pytest.skip("no Chrome or Chromium on this machine")
-    project = tmp_path / "box"
-    project.mkdir()
-    shutil.copy(SRC_ROOT / "docs" / "examples" / "box" / "box.star", project)
     opener = local_opener()
     flags = [
         "--headless=new", "--enable-unsafe-swiftshader",
@@ -501,9 +504,7 @@ def test_a_headless_browser_tab_shoots(tmp_path):
         try:
             deadline = time.monotonic() + 90
             while True:
-                status, answer = _post_json(
-                    opener, url + "api/screenshot", {"view": "iso", "size": [320, 240]},
-                )
+                status, answer = _post_json(opener, url + "api/screenshot", body)
                 waiting = status != 200 and answer["error"]["code"] == "no_viewer"
                 if not waiting or time.monotonic() > deadline:
                     break
@@ -511,8 +512,60 @@ def test_a_headless_browser_tab_shoots(tmp_path):
         finally:
             _stop(tab)
     assert status == 200, answer
-    png = base64.b64decode(answer["png"])
+    return base64.b64decode(answer["png"])
+
+
+def test_a_headless_browser_tab_shoots(tmp_path):
+    """DESIGN 7.1: a headless browser tab is a client like any other,
+    and it is how a host with no display shoots."""
+    project = tmp_path / "box"
+    project.mkdir()
+    shutil.copy(SRC_ROOT / "docs" / "examples" / "box" / "box.star", project)
+    png = headless_shot(tmp_path, project, {"view": "iso", "size": [320, 240]})
     assert png.startswith(b"\x89PNG\r\n\x1a\n")
     width, height = (int.from_bytes(png[at:at + 4], "big") for at in (16, 20))
     assert (width, height) == (320, 240)
     assert _png_values(png) > 16
+
+
+def test_a_shot_holds_an_asset_larger_than_the_fixed_clip_planes(tmp_path):
+    """DESIGN 7.2: auto-fit frames the asset, and the client's clip
+    planes hold what the camera was framed on. Two 100 m blocks 800 m
+    apart put the camera past a kilometer from them: the shot holds the
+    lit blocks, not an empty frame of a handful of values. They reach
+    below the ground, so the plate is hidden and adds none."""
+    from support.recipes import write_files
+
+    text = '''near = mo.transform(mo.box(id = "a", size = [100, 100, 100]), id = "ta", translate = [400, 0, 0])
+far = mo.transform(mo.box(id = "b", size = [100, 100, 100]), id = "tb", translate = [-400, 0, 0])
+mo.output("near", near)
+mo.output("far", far)
+'''
+    project = write_files(tmp_path / "wide", {"wide.star": text})
+    png = headless_shot(tmp_path, project, {"view": "front", "size": [320, 240]})
+    assert _png_values(png) > 16
+
+
+def test_a_close_shot_keeps_what_is_near_in_an_asset_that_reaches_far(tmp_path):
+    """DESIGN 7.2: the far plane follows the asset and the near plane
+    stays where it is, so a part far away takes nothing from a close
+    look. A 1 cm block shot from 2 cm, with another 3 km off, fills the
+    frame."""
+    from support.recipes import write_files
+
+    text = '''here = mo.box(id = "a", size = [0.01, 0.01, 0.01])
+there = mo.transform(mo.box(id = "b", size = [0.01, 0.01, 0.01]), id = "tb", translate = [3000, 0, 0])
+mo.output("here", here)
+mo.output("there", there)
+'''
+    project = write_files(tmp_path / "reach", {"reach.star": text})
+    close = {"view": "iso", "target": [0.0, 0.0, 0.0], "distance": 0.02, "size": [320, 240]}
+    assert _png_values(headless_shot(tmp_path, project, close)) > 16
+
+
+def test_the_client_states_the_stamp_the_server_reads():
+    """DESIGN 7.2: a result carries the client's own stamp, never one
+    read off the request, so the viewer's constant is the server's."""
+    source = (SRC_ROOT / "app" / "viewer" / "app.js").read_text(encoding="utf-8")
+    stated = f"const SCREENSHOT_PROTOCOL = {screenshot_mod._SCREENSHOT_PROTOCOL};"
+    assert stated in source and "msg.protocol" not in source

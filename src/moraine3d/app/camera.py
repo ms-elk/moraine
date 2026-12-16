@@ -26,6 +26,8 @@ from __future__ import annotations
 import math
 
 from ..core import mesh as mesh_mod
+from ..core.placement import Tree
+from ..engine import stats as stats_mod
 from ..errors import MoraineError
 from ..ops import common
 from .channel import VIEWS
@@ -46,18 +48,24 @@ _is_num = common.is_num
 _r6 = mesh_mod.stat_num
 
 
-def asset_bounds(stats: dict) -> tuple[list[float], list[float]]:
+def asset_bounds(
+    stats: dict, parents: dict | None = None,
+) -> tuple[list[float], list[float]]:
     """Union AABB over the outputs that have one (image outputs carry no
-    bounds); no mesh output falls back to the unit cube at the origin —
-    the viewer's historical empty-asset framing."""
+    bounds), each where the asset's ``parents`` place it, once for each
+    placement (the boxes the ``stats`` rollup unions, DESIGN 6); no mesh
+    output falls back to the unit cube at the origin — the viewer's
+    historical empty-asset framing."""
     lo = [math.inf] * 3
     hi = [-math.inf] * 3
-    for s in stats.values():
-        b = s.get("bounds")
-        if not b or any(v is None for v in (*b["min"], *b["max"])):
-            continue  # image output, or non-finite geometry (null bounds)
-        lo = [min(a, v) for a, v in zip(lo, b["min"])]
-        hi = [max(a, v) for a, v in zip(hi, b["max"])]
+    boxed = {n: s["bounds"] for n, s in stats.items() if s.get("bounds")}
+    tree = Tree(parents, boxed) if parents else None
+    for name, bounds in boxed.items():
+        for box in stats_mod.placed_boxes(bounds, tree, name):
+            if any(v is None for v in (*box[0], *box[1])):
+                continue  # non-finite geometry (null bounds)
+            lo = [min(a, v) for a, v in zip(lo, box[0])]
+            hi = [max(a, v) for a, v in zip(hi, box[1])]
     if math.isinf(lo[0]):
         return [-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]
     return lo, hi
